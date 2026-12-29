@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Feet Detector · Atelier 局域网安全配对</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0c0f;
+      --card: #13151b;
+      --edge: rgba(255, 255, 255, 0.08);
+      --accent: #f0a88c;
+      --accent-ink: #1e120d;
+      --ink: #f3f1f5;
+      --muted: #8e93a4;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(240, 168, 140, 0.12), transparent 52%),
+        var(--bg);
+      color: var(--ink);
+      font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      padding: 20px;
+    }
+    form {
+      width: min(380px, 92vw);
+      background: var(--card);
+      border: 1px solid var(--edge);
+      border-radius: 20px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 12px;
+      font-weight: 600;
+    }
+    h1 { font-size: 22px; font-weight: 650; margin-bottom: 10px; letter-spacing: -0.02em; }
+    p { color: var(--muted); font-size: 13px; line-height: 1.7; margin-bottom: 20px; }
+    input {
+      width: 100%;
+      padding: 13px 15px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: #0b0d11;
+      color: #fff;
+      font-size: 15px;
+      letter-spacing: 0.06em;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(240, 168, 140, 0.16);
+    }
+    button {
+      width: 100%;
+      margin-top: 14px;
+      padding: 13px;
+      border: 0;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #f5b99f, #e89376);
+      color: var(--accent-ink);
+      font-weight: 650;
+      font-size: 14px;
+      cursor: pointer;
+      transition: filter 0.15s, transform 0.1s;
+    }
+    button:hover { filter: brightness(1.06); }
+    button:active { transform: scale(0.99); }
+    output {
+      display: block;
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: #ff8fa3;
+      min-height: 18px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <form id="pairForm">
+    <div class="eyebrow">● FEET DETECTOR ATELIER</div>
+    <h1>连接局域网加密图库</h1>
+    <p>请在主机顶部工具栏点击「局域网」，核对浏览器 HTTPS 证书 SHA-256 指纹一致后，输入当前一次性配对码。</p>
+    <input type="password" id="code" autocomplete="off" required placeholder="输入主机配对码…" aria-label="配对码">
+    <button type="submit">验证并进入图库</button>
+    <output id="err"></output>
+  </form>
+  <script>
+    document.getElementById('pairForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const out = document.getElementById('err');
+      out.textContent = '';
+      const r = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: document.getElementById('code').value.trim() })
+      });
+      if (r.ok) location.reload();
+      else out.textContent = (await r.json()).error || '验证失败';
+    };
+  </script>
+</body>
+</html>

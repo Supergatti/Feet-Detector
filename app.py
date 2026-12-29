@@ -1,0 +1,605 @@
+import networking
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+
+from flask import Flask, request, send_file, abort, jsonify
+from PIL import Image, ImageOps
+
+BASE = Path(__file__).resolve().parent
+ROOT = Path(os.getenv("FEET_LIBRARY", r"E:\Test")).resolve()
+CACHE = BASE/'data'/'test-cache'
+DB = BASE/'data'/'test-library.db'
+CACHE.mkdir(exist_ok=True,parents=True)
+VERSION = '2.1'
+app = Flask(__name__,static_folder='ui',static_url_path='/ui')
+app.config['MAX_CONTENT_LENGTH'] = 4096
+lock = threading.RLock()
+picker = threading.Lock()
+worker = None
+pause = threading.Event()
+stop = threading.Event()
+state = dict(scope='scan',running=False,paused=False,phase='就绪',done=0,total=0,errors=[])
+analyzer = None
+
+@contextmanager
+def db():
+    c = sqlite3.connect(DB, timeout=15)
+    c.row_factory = sqlite3.Row
+    try:
+        with c:
+            yield c
+    finally:
+        c.close()
+
+with db() as c:
+    c.execute('pragma journal_mode=wal')
+    c.execute('''CREATE TABLE IF NOT EXISTS images(
+        id INTEGER PRIMARY KEY,path TEXT UNIQUE,stamp TEXT,token TEXT,digest TEXT,
+        w INTEGER,h INTEGER,bytes INTEGER,exif TEXT,analysis TEXT,version TEXT,
+        rating INTEGER DEFAULT 0, fav INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0,
+        active INTEGER DEFAULT 1)''')
+
+    c.execute('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+    saved = c.execute("SELECT value FROM settings WHERE key='library'").fetchone()
+    if saved and not os.getenv('FEET_LIBRARY'):
+        ROOT = Path(saved[0])
+
+# Import and inference run independently. A global job follows the same import
+# stream from its beginning, even when the user starts it mid-import.
+importing = dict(running=False,phase='就绪',done=0,errors=[])
+import_worker = None
+import_stop = threading.Event()
+ready = []
+stream = threading.Condition()
+model_lock = threading.Lock()
+revision_lock = threading.Lock()
+result_ready = threading.Condition(revision_lock)
+live_slots = threading.BoundedSemaphore(2)
+revision = 0
+history = []
+instance = os.urandom(8).hex()
+backend = os.getenv('FEET_BACKEND','cuda').lower()
+if backend not in ('trt','cuda','cpu'): backend='cuda'
+engine = dict(status='等待加载',mode=backend)
+warming = False
+with db() as c:
+    saved_engine=c.execute("SELECT value FROM settings WHERE key='engine'").fetchone()
+    if saved_engine and saved_engine[0] in ('cpu','cuda','trt') and 'FEET_BACKEND' not in os.environ:
+        engine['mode']=saved_engine[0]
+
+
+def publish(row_id=None):
+    global revision
+    with revision_lock:
+        revision += 1
+        result_ready.notify_all()
+        if row_id is None:
+            history.clear()
+        history.append((revision,row_id))
+        if len(history)>4096:
+            del history[:1024]
+
+
+def get_analyzer():
+    global analyzer
+    with model_lock:
+        if analyzer is None:
+            engine.update(status='加载模型')
+            try:
+                import accelerator
+                accelerator.BACKEND=engine['mode']
+                from vision import Analyzer
+                analyzer=Analyzer()
+                engine.update(status='就绪')
+            except Exception:
+                engine.update(status='加载失败')
+                raise
+        return analyzer
+
+
+def warm():
+    global warming
+    try:
+        get_analyzer()
+    except Exception:
+        traceback.print_exc()
+    finally:
+        warming=False
+
+
+def warm_async():
+    global warming
+    if not warming and analyzer is None:
+        warming=True
+        threading.Thread(target=warm,daemon=True).start()
+
+
+def engine_state():
+    module=sys.modules.get('accelerator')
+    return dict(engine,providers=dict(getattr(module,'providers',{})) if module else {},
+                fallback=list(getattr(module,'warnings',{})) if module else [],warming=warming)
+
+
+def check():
+    while pause.is_set() and not stop.is_set():
+        stop.wait(.2)
+    if stop.is_set(): raise InterruptedError()
+
+
+def files():
+    if not ROOT.is_dir(): raise ValueError(f'无法读取 {ROOT}，请检查磁盘连接')
+    for folder,dirs,names in ROOT.walk(on_error=raise_error):
+        dirs[:] = sorted(n for n in dirs if folder/n != CACHE and not (folder/n).is_junction()
+                         and not (folder/n).is_symlink())
+        for name in sorted(names):
+            path = folder/name
+            if path.suffix.lower() in ('.png','.jpg','.jpeg') and not path.is_symlink():
+                yield path
+
+
+def raise_error(error):
+    raise error
+
+
+def read_image(path, thumbnail=False):
+    with Image.open(path) as origin:
+        if origin.format not in ('JPEG','PNG','MPO'): raise ValueError('文件内容不是 JPEG 或 PNG')
+        ex = origin.getexif()
+        extra = ex.get_ifd(34665) if 34665 in ex else {}
+        info = {k:str(v) for k,v in [('设备',ex.get(272)),('拍摄时间',extra.get(36867,ex.get(306))),
+            ('ISO',extra.get(34855)),('焦距 (mm)',extra.get(37386)),('光圈',extra.get(33437)),
+            ('曝光 (s)',extra.get(33434))] if v is not None}
+        if thumbnail:
+            size=origin.size[::-1] if ex.get(274) in (5,6,7,8) else origin.size
+            origin.draft('RGB',(740,740))
+            origin.thumbnail((740,740))
+            return ImageOps.exif_transpose(origin).convert('RGB'),info,size
+        if ex.get(274,1)==1 and origin.mode=='RGB':
+            return origin.copy(),info
+        return ImageOps.exif_transpose(origin).convert('RGB'),info
+
+
+def stamp(p):
+    st=p.stat()
+    return f'{st.st_size}_{st.st_mtime_ns}'
+
+
+def save_thumb(im,token):
+    temp=CACHE/f'{token}.{threading.get_ident()}.part'
+    im.save(temp,format='JPEG',quality=87)
+    temp.replace(CACHE/(token+'.jpg'))
+
+
+def index(path):
+    key=stamp(path)
+    with db() as c:
+        old=c.execute('SELECT * FROM images WHERE path=?',(str(path),)).fetchone()
+    if old and old['stamp']==key and (CACHE/(old['token']+'.jpg')).exists():
+        if old['version']==VERSION and old['analysis']:
+            if not json.loads(old['analysis'])['pixels'] or (CACHE/(old['token']+'.png')).exists():
+                return None
+        return old['token']
+    with path.open('rb') as f:
+        digest=hashlib.file_digest(f,'sha256').hexdigest()
+    im,meta,(w,h)=read_image(path,thumbnail=True)
+    token=digest[:32]
+    save_thumb(im,token)
+    with db() as c:
+        c.execute('''INSERT INTO images(path,stamp,token,digest,w,h,bytes,exif) VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,token=excluded.token,
+            digest=excluded.digest,w=excluded.w,h=excluded.h,bytes=excluded.bytes,exif=excluded.exif,
+            active=1,analysis=CASE WHEN images.digest=excluded.digest THEN images.analysis END,
+            version=CASE WHEN images.digest=excluded.digest THEN images.version END''',
+            (str(path),key,token,digest,w,h,path.stat().st_size,json.dumps(meta)))
+    return token
+
+
+def failure(name,e,job=None):
+    traceback.print_exc()
+    errors=(state if job is None else job)['errors']
+    if len(errors)<100: errors.append(f'{name} · {e}')
+
+
+def import_files():
+    with db() as c:
+        old={r['path']:r for r in c.execute('SELECT id,path,stamp,token,active FROM images')}
+    valid=set()
+    for path in files():
+        if import_stop.is_set(): return
+        try:
+            row=old.get(str(path))
+            if not row or row['stamp']!=stamp(path) or not (CACHE/(row['token']+'.jpg')).exists():
+                index(path)
+                with db() as c:
+                    row=c.execute('SELECT id,active FROM images WHERE path=?',(str(path),)).fetchone()
+                publish(row['id'])
+            if not row['active']:
+                with db() as c:
+                    c.execute('UPDATE images SET active=1 WHERE id=?',(row['id'],))
+                publish(row['id'])
+            valid.add(row['id'])
+            with stream:
+                ready.append(row['id'])
+                stream.notify_all()
+        except Exception as e:
+            failure(path.name,e,importing)
+        importing.update(done=len(valid))
+    inactive=[(r['id'],) for r in old.values() if r['active'] and r['id'] not in valid]
+    if inactive:
+        with db() as c:
+            c.executemany('UPDATE images SET active=0 WHERE id=?',inactive)
+        publish()
+
+
+def run_import():
+    try:
+        import_files()
+        importing.update(phase='部分导入失败' if importing['errors'] else '导入完成')
+    except Exception as e:
+        failure('导入',e,importing)
+        importing.update(phase='导入失败')
+    finally:
+        with stream:
+            importing.update(running=False)
+            stream.notify_all()
+
+
+def detection_ids(scope,ids):
+    if scope=='page':
+        yield from ids
+        return
+    if importing['running']:
+        offset=0
+        while True:
+            check()
+            with stream:
+                if offset==len(ready) and importing['running']:
+                    state.update(phase='等待新图片')
+                    stream.wait(.4)
+                    continue
+                batch=ready[offset:offset+128]
+            if not batch: return
+            offset+=len(batch)
+            yield from batch
+    else:
+        with db() as c:
+            active=c.execute('SELECT id,path FROM images WHERE active=1 ORDER BY path').fetchall()
+        yield from (r['id'] for r in active if Path(r['path']).is_relative_to(ROOT))
+
+
+def detect(scope,ids):
+    label='本页检测' if scope=='page' else '全局检测'
+    state.update(phase='准备检测')
+    elapsed=0
+    with db() as reader:
+        for row_id in detection_ids(scope,ids):
+            check()
+            row=reader.execute('SELECT * FROM images WHERE id=? AND active=1',(row_id,)).fetchone()
+            if not row: continue
+            path=Path(row['path'])
+            try:
+                if not path.resolve().is_relative_to(ROOT) or path.is_symlink():
+                    raise ValueError('文件路径已变化')
+                if stamp(path)!=row['stamp']:
+                    index(path)
+                    publish(row_id)
+                    row=reader.execute('SELECT * FROM images WHERE id=?',(row_id,)).fetchone()
+                token=row['token']
+                if scope=='global' and row['analysis'] and row['version']==VERSION:
+                    if not json.loads(row['analysis'])['pixels'] or (CACHE/(token+'.png')).exists():
+                        continue
+                state.update(total=state['total']+1,phase=label if analyzer is not None else '加载模型')
+                load_started=time.monotonic()
+                model=get_analyzer()
+                model.checkpoint=check
+                model.timings={}
+                load_ms=round((time.monotonic()-load_started)*1000)
+                check()
+                state.update(phase=label)
+                began=time.monotonic()
+                mask=CACHE/(token+'.new.png')
+                result=model.analyze_path(path,mask,read_image)
+                check()
+                write_start=time.monotonic()
+                if stamp(path)!=row['stamp']: raise ValueError('检测期间原图已变化，请刷新图库')
+                if result['pixels']: mask.replace(CACHE/(token+'.png'))
+                else: (CACHE/(token+'.png')).unlink(missing_ok=True)
+                with db() as c:
+                    c.execute('UPDATE images SET analysis=?,version=? WHERE id=? AND token=?',
+                              (json.dumps(result),VERSION,row_id,token))
+                state['timings']=dict(model.timings,load=load_ms+model.timings.get('load',0),write=round((time.monotonic()-write_start)*1000))
+                publish(row_id)
+                elapsed+=time.monotonic()-began
+                done=state['done']+1
+                state.update(done=done,seconds=round(elapsed/done,2))
+            except InterruptedError:
+                raise
+            except Exception as e:
+                failure(path.name,e)
+                if analyzer is None: break
+    check()
+    state.update(phase='检测完成' if state['total'] else '没有待检测图片')
+
+
+def run_job(scope, ids=()):
+    if scope=='scan':
+        run_import()
+        return
+    try:
+        detect(scope,ids)
+        if state['errors']: state.update(phase='部分失败')
+    except InterruptedError:
+        state.update(phase='已停止')
+    except Exception as e:
+        failure('检测',e)
+        state.update(phase='失败')
+    finally:
+        state.update(running=False,paused=False)
+        with result_ready:
+            result_ready.notify_all()
+
+
+def start(scope='scan',ids=()):
+    global worker,import_worker
+    with lock:
+        if state['running']: return False
+        if scope=='scan':
+            if importing['running']: return False
+            import_stop.clear()
+            ready.clear()
+            importing.update(running=True,phase='导入中',done=0,errors=[])
+            import_worker=threading.Thread(target=run_import,daemon=True)
+            import_worker.start()
+            return True
+        pause.clear()
+        stop.clear()
+        state.update(scope=scope,stage='detect',live_owner=None,timings={},running=True,paused=False,phase='准备检测',seconds=0,
+                     done=0,total=0,expected=len(ids),errors=[])
+        worker=threading.Thread(target=run_job,args=(scope,ids),daemon=True)
+        worker.start()
+        return True
+
+
+def choose_directory():
+    # Tk runs on its own main thread, outside the web server's worker threads.
+    result = subprocess.run([sys.executable, str(BASE/'choose_folder.py'), str(ROOT)],
+                            stdout=subprocess.PIPE, check=True)
+    return result.stdout.decode('utf-8')
+
+def change_library(path):
+    global ROOT
+    target = Path(path).resolve(strict=True)
+    if target.is_relative_to(CACHE):
+        raise ValueError('请避开图库自身的缩略图缓存目录')
+    with os.scandir(target) as entries:
+        next(entries,None)
+    with lock:
+        import_stop.set()
+        if importing['running']:
+            import_worker.join()
+        if state['running']:
+            stop.set()
+            pause.clear()
+            worker.join()
+        with db() as c:
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('library',?)",(str(target),))
+        ROOT = target
+        if str(ROOT) not in approved: approved.append(str(ROOT))
+        state.update(live_owner=None,timings={},running=False,paused=False,done=0,total=0,errors=[],phase='就绪',seconds=0)
+        publish()
+        start()
+
+@app.post('/api/choose-folder')
+def choose_folder():
+    if not networking.local(): abort(403)
+    if not picker.acquire(blocking=False):
+        return jsonify(error='已有目录选择窗口打开'),409
+    try:
+        path = choose_directory()
+        if not path:
+            return jsonify(cancelled=True)
+        change_library(path)
+        return jsonify(root=str(ROOT))
+    except subprocess.CalledProcessError:
+        return jsonify(error='无法打开系统目录选择窗口，请检查 Python Tk 环境'),500
+    except (OSError,ValueError) as e:
+        return jsonify(error=f'无法选择该目录 · {e}'),400
+    finally:
+        picker.release()
+
+networking.configure(app)
+approved=[str(ROOT)]
+
+
+@app.get('/')
+def home():
+    return app.send_static_file('index.html')
+
+
+@app.get('/api/directories')
+def directories():
+    return jsonify(paths=list(approved))
+
+
+@app.post('/api/directory')
+def switch_known():
+    path=request.json.get('path')
+    if path not in approved: abort(403)
+    try:
+        change_library(path)
+    except (OSError,ValueError) as e:
+        return jsonify(error=str(e)),400
+    return jsonify(root=str(ROOT))
+
+
+@app.post('/api/engine')
+def set_engine():
+    global analyzer
+    if not networking.local(): abort(403)
+    mode=request.json.get('mode')
+    if mode not in ('cpu','cuda','trt'): abort(400)
+    with lock:
+        if state['running'] or warming:
+            return jsonify(error='请等本次检测或加载结束'),409
+        if mode!=engine['mode'] or request.json.get('reload'):
+            with model_lock:
+                analyzer=None
+                if 'studio_pipeline' in sys.modules:
+                    sys.modules['studio_pipeline']._release_classifier()
+                engine.update(mode=mode,status='等待加载')
+                module=sys.modules.get('accelerator')
+                if module:
+                    module.providers.clear()
+                    module.warnings.clear()
+                with db() as c:
+                    c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('engine',?)",(mode,))
+        if request.json.get('warm'): warm_async()
+    return jsonify(engine_state())
+
+
+@app.get('/api/list')
+def gallery():
+    since=request.args.get('since',type=int)
+    with revision_lock:
+        root=ROOT
+        cursor=revision
+        full=(request.args.get('instance')!=instance or since is None or since>cursor or
+              (history and since<history[0][0]-1))
+        changes=set() if full else {k for seq,k in history if seq>since}
+        full=bool(full or None in changes or len(changes)>800)
+    rows=[]
+    if full or changes:
+        with db() as c:
+            if full:
+                rows=c.execute('SELECT * FROM images WHERE active=1 ORDER BY path').fetchall()
+            else:
+                placeholders=','.join('?' for _ in changes)
+                rows=c.execute(f'SELECT * FROM images WHERE active=1 AND id IN ({placeholders})',tuple(changes)).fetchall()
+    rows=[r for r in rows if Path(r['path']).is_relative_to(root)]
+    counts=Counter(r['digest'] for r in rows)
+    items=[]
+    for r in rows:
+        path=Path(r['path'])
+        item={key:r[key] for key in ('id','path','w','h','bytes','token','rating','fav','hidden')}
+        item.update(name=path.name,folder=str(path.parent.relative_to(root)),dup=counts[r['digest']]>1,
+                    exif=json.loads(r['exif']))
+        item.update(json.loads(r['analysis']) if r['analysis'] and r['version']==VERSION else dict(status='待分析',feet=[]))
+        for foot in item.get('feet') or []:
+            foot.pop('surfaces',None)
+            foot.pop('keypoints',None)
+        items.append(item)
+    return jsonify(items=items,root=str(root),state=state.copy(),importing=importing.copy(),
+                   engine=engine_state(),local=networking.local(),full=full,instance=instance,revision=cursor)
+
+
+
+@app.get('/shared/live.js')
+def live_script():
+    return send_file(BASE/'ui'/'live.js', max_age=0)
+
+
+@app.get('/api/live-result')
+def live_result():
+    from flask import Response
+    from live_queue import events
+    if not live_slots.acquire(blocking=False):
+        return '',503
+    return Response(events(sys.modules[__name__],request.args.get('since',type=int)),
+                    mimetype='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})
+
+
+@app.post('/api/live-page')
+def live_page():
+    from live_queue import submit
+    try:
+        return jsonify(status=submit(sys.modules[__name__],request.get_json() or {}))
+    except ValueError as exc:
+        return jsonify(error=str(exc)),400
+
+
+@app.post('/api/resegment')
+def resegment_job():
+    from resegment import start as start_masks
+    try:
+        start_masks(sys.modules[__name__],request.json)
+    except ValueError as exc:
+        return jsonify(error=str(exc)),409
+    return jsonify(state)
+
+
+@app.post('/api/control')
+def control():
+    action = request.json['action']
+    if action in ('scan','page','global','force'):
+        ids = request.json.get('ids',[])
+        if action=='page' and (not isinstance(ids,list) or not 1<=len(ids)<=10 or
+                              any(type(k)!=int or k<1 for k in ids) or len(set(ids))!=len(ids)):
+            return jsonify(error='本页应有 1 到 10 张图片'),400
+        with lock:
+            if request.json.get('root',str(ROOT))!=str(ROOT):
+                return jsonify(error='图库已切换，请刷新页面'),409
+            if not start(action,tuple(ids) if action=='page' else ()):
+                return jsonify(error='已有任务运行中'),409
+    elif action=='pause': pause.set();state.update(paused=True)
+    elif action=='resume': pause.clear();state.update(paused=False)
+    elif action=='stop': stop.set();pause.clear();state.update(phase='正在停止',paused=False)
+    else: abort(400)
+    return jsonify(state)
+
+@app.post('/api/rate/<int:id>')
+def rate(id):
+    updates = {k:v for k,v in request.json.items() if k in ('rating','fav','hidden') and type(v)==int and 0<=v<=(5 if k=='rating' else 1)}
+    if not updates: abort(400)
+    with db() as c:
+        row=c.execute('SELECT path FROM images WHERE id=? AND active=1',(id,)).fetchone()
+        if not row or not Path(row[0]).is_relative_to(ROOT): abort(404)
+        for k,v in updates.items():
+            c.execute(f'UPDATE images SET {k}=? WHERE id=?',(v,id))
+    publish(id)
+    return jsonify(updates)
+
+@app.get('/asset/<int:id>/<kind>')
+def media(id,kind):
+    with db() as c:
+        row = c.execute('SELECT * FROM images WHERE id=? AND active=1',(id,)).fetchone()
+    if not row: abort(404)
+    p = Path(row['path'])
+    if not p.resolve().is_relative_to(ROOT) or p.suffix.lower() not in ('.jpg','.jpeg','.png'): abort(404)
+    if kind=='original': return send_file(p)
+    if kind not in ('thumb','mask'): abort(404)
+    suffix = '.studio.png' if request.args.get('m','').startswith('studio-') else '.png'
+    file = CACHE/(row['token']+('.jpg' if kind=='thumb' else suffix))
+    if not file.is_file() or file.resolve().parent!=CACHE: abort(404)
+    return send_file(file,max_age=86400 if kind=='thumb' else 0)
+
+if __name__=='__main__':
+    if '--scan' in sys.argv:
+        run_job('scan')
+        if not importing['errors'] and ('--detect' in sys.argv or '--force' in sys.argv):
+            run_job('force' if '--force' in sys.argv else 'global')
+        print(importing,state)
+        sys.exit(bool(state['errors'] or importing['errors']))
+    sys.path.insert(0,str(BASE/'local_lib'))
+    from waitress import create_server
+    port=int(os.getenv('FEET_PORT','5876'))
+    server=create_server(app,host='127.0.0.1',port=port,threads=6)
+    start()
+    threading.Thread(target=networking.serve_lan,args=(app,int(os.getenv('FEET_LAN_PORT',str(port+1)))),daemon=True).start()
+    # Prepare the main model off the request path. TensorRT compilation is explicit.
+    if engine['mode']=='cuda' and os.getenv('FEET_PRELOAD','1')!='0':
+        warm_async()
+    print(f'Local http://127.0.0.1:{port}/',flush=True)
+    if '--quiet' not in sys.argv:
+        webbrowser.open(f'http://127.0.0.1:{port}/')
+    server.run()

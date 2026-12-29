@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Feet Detector · Atelier 美学图库工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/studio/styles.css?v=2">
+  <script defer src="/shared/live.js?v=3"></script>
+  <script defer src="/studio/app.js?v=4"></script>
+</head>
+<body>
+  <!-- Top Studio Header -->
+  <header id="topHeader">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="7.5" cy="5.5" r="1.6"/>
+          <circle cx="11.5" cy="4.2" r="1.35"/>
+          <circle cx="15.2" cy="5.2" r="1.25"/>
+          <circle cx="18.2" cy="7.4" r="1.15"/>
+          <path d="M7.2 11.2c-.6 3.5.6 8.3 4.3 8.8 3.2.4 4.3-2.3 4.6-4.7.3-2.5 1.5-3.8.5-5.3-1.2-1.8-8.7-2.2-9.4 1.2Z"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="brand-title">Feet Detector</span>
+        <span class="brand-badge">ATELIER</span>
+      </div>
+    </div>
+
+    <button class="folder-pill" id="chooseFolder" title="切换图库根目录">
+      <span data-icon="folder"></span>
+      <span class="folder-path" id="rootPath">正在连接图库…</span>
+      <em class="folder-action">切换</em>
+    </button>
+
+    <label class="search-capsule" id="searchWrap">
+      <span data-icon="search"></span>
+      <input type="search" id="query" placeholder="搜索文件名、穿搭、部位、视角… (按 / 聚焦)" autocomplete="off">
+    </label>
+
+    <div class="header-actions">
+      <button class="engine-pill" id="engineBtn" title="推理硬件加速设置">
+        <span class="pulse-dot"></span>
+        <span id="engineLabel">检测引擎</span>
+      </button>
+      <button class="ghost-btn" id="rescanBtn" title="快速同步目录文件与缩略图（不启动 AI 检测）">
+        <span data-icon="refresh"></span>
+        <span>刷新索引</span>
+      </button>
+      <button class="ghost-btn" id="networkBtn" title="局域网加密配对访问">
+        <span data-icon="wifi"></span>
+        <span id="networkLabel">局域网</span>
+      </button>
+      <div class="dropdown-anchor">
+        <button class="icon-btn" id="moreBtn" title="更多批量操作与帮助" aria-label="更多操作">
+          <span data-icon="more"></span>
+        </button>
+        <div class="dropdown-menu" id="moreMenu" hidden>
+          <button id="copyExportBtn"><span data-icon="export"></span>导出当前筛选原图到文件夹…</button>
+          <button id="csvExportBtn"><span data-icon="table"></span>导出当前筛选结果 CSV</button>
+          <div class="menu-divider"></div>
+          <button id="forceBtn"><span data-icon="sparkle"></span>重新检测全部图片（会重置评价）</button>
+          <button id="helpBtn"><span data-icon="help"></span>快捷键与测量指标说明</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main 3-Pane Atelier Workspace -->
+  <div class="workspace">
+    <!-- Left Curation & Filter Sidebar -->
+    <aside class="sidebar-left" id="leftPane">
+      <div class="sidebar-group">
+        <div class="group-caption">图库视图</div>
+        <nav id="navViews" class="nav-list"></nav>
+      </div>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-group">
+        <div class="group-header">
+          <span class="group-caption">多维特征筛选</span>
+          <button class="text-link" id="resetFilters">重置全部</button>
+        </div>
+        <div id="filterGroups"></div>
+      </div>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-group">
+        <div class="group-caption">量化阈值控制</div>
+
+        <div class="range-field">
+          <div class="range-label">
+            <span>最小脚部画面占比</span>
+            <output id="areaVal">0%</output>
+          </div>
+          <input type="range" id="areaSlider" min="0" max="30" step="0.1" value="0">
+        </div>
+
+        <div class="range-field">
+          <div class="range-label">
+            <span>最低局部对焦清晰度</span>
+            <output id="focusVal">0</output>
+          </div>
+          <input type="range" id="focusSlider" min="0" max="100" step="1" value="0">
+        </div>
+
+        <div class="range-field">
+          <div class="range-label">
+            <span>最低综合质感分</span>
+            <output id="beautyVal">不限</output>
+          </div>
+          <input type="range" id="beautySlider" min="0" max="9.5" step="0.5" value="0">
+        </div>
+
+        <div class="select-stack">
+          <label class="select-field">
+            <span>星级评定</span>
+            <select id="starsSelect">
+              <option value="0">全部星级</option>
+              <option value="5">★★★★★ 5 星精选</option>
+              <option value="4">★★★★ 4 星及以上</option>
+              <option value="3">★★★ 3 星及以上</option>
+              <option value="-1">仅看未评分</option>
+            </select>
+          </label>
+
+          <label class="select-field">
+            <span>子文件夹</span>
+            <select id="folderSelect">
+              <option value="">全部文件夹</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span data-icon="shield"></span>
+        <span>纯本地离线计算 · 原图只读无损</span>
+      </div>
+    </aside>
+
+    <!-- Center Gallery Stage -->
+    <main class="stage-center" id="centerPane">
+      <!-- Toolbar -->
+      <div class="stage-toolbar">
+        <div class="toolbar-left">
+          <button class="icon-btn" id="toggleLeft" title="收起/展开左侧筛选栏">
+            <span data-icon="panelLeft"></span>
+          </button>
+          <h1 id="viewHeading">全部图片</h1>
+          <span class="count-pill" id="matchCount">0 张</span>
+          <span class="import-meta" id="importMeta"></span>
+        </div>
+
+        <div class="toolbar-right">
+          <select id="sortSelect" class="toolbar-select" aria-label="排序方式">
+            <option value="name">文件名 A → Z</option>
+            <option value="desc">文件名 Z → A</option>
+            <option value="percent">脚部画面占比 ↓</option>
+            <option value="pixels">脚部总像素数 ↓</option>
+            <option value="sharp">对焦清晰度 ↓</option>
+            <option value="beauty">综合美学质感分 ↓</option>
+            <option value="white">肤色白皙度 ↓</option>
+            <option value="rosy">血色红润度 ↓</option>
+            <option value="gloss">表面光泽度 ↓</option>
+            <option value="rating">手动星级 ↓</option>
+            <option value="bytes">文件大小 ↓</option>
+            <option value="random">随机漫游浏览</option>
+          </select>
+
+          <div class="zoom-slider-wrap" title="调整缩略图卡片尺寸">
+            <span data-icon="gridSize"></span>
+            <input type="range" id="cardSize" min="150" max="420" value="230">
+          </div>
+
+          <div class="segmented-toggle" role="group" aria-label="布局切换">
+            <button id="gridModeBtn" title="等比例整齐网格"><span data-icon="grid"></span></button>
+            <button id="flowModeBtn" class="active" title="原生画幅瀑布流"><span data-icon="masonry"></span></button>
+          </div>
+
+          <button class="icon-btn" id="toggleRight" title="收起/展开右侧详情检视器">
+            <span data-icon="panelRight"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- AI Detection Task Capsule -->
+      <div class="task-capsule" id="jobBar">
+        <div class="task-status">
+          <span class="status-orb" id="jobOrb"></span>
+          <span id="jobStatusText">正在同步图库状态…</span>
+        </div>
+        <small id="inferenceTimes" style="font-size:11px;color:#b5b6c2" hidden></small>
+        <div class="task-controls" id="idleControls">
+          <select id="taskScopeSelect" class="scope-select" title="任务处理范围" aria-label="任务范围">
+            <option value="page">本页</option>
+            <option value="all">全库</option>
+          </select>
+          <span id="autoPage">本页自动检测与分割</span>
+          <button class="btn-secondary" id="resegmentBtn" title="仅重新分割已有检测框的图片，保留分类和手动评分">仅重新分割</button>
+          <button class="btn-secondary" id="evaluateBtn" title="评价：对已分割的图片用 GPU 上的 CLIP 做穿着/视角/部位分类，并计算 CIE-Lab 美学打分">
+            <span id="evaluateLabel">评价</span>
+          </button>
+        </div>
+        <div class="task-controls" id="busyControls" hidden>
+          <button class="btn-secondary" id="pauseJobBtn">暂停</button>
+          <button class="btn-danger" id="stopJobBtn">停止任务</button>
+        </div>
+        <div class="task-progress-track" id="jobProgressWrap" hidden>
+          <div class="task-progress-fill" id="jobProgressFill"></div>
+        </div>
+      </div>
+
+      <div class="warn-banner" id="warnBanner" hidden></div>
+
+      <!-- Virtualized Photo Grid / Masonry -->
+      <div class="gallery-viewport" id="scrollViewport">
+        <div class="gallery-canvas" id="galleryGrid"></div>
+        <div class="empty-state" id="emptyState" hidden>
+          <div class="empty-icon"><span data-icon="image"></span></div>
+          <p id="emptyTitle">没有匹配当前筛选条件的图片</p>
+          <small>尝试放宽左侧的筛选条件，或点击「重置全部」恢复默认视图</small>
+        </div>
+      </div>
+
+      <!-- Pagination Footer -->
+      <footer class="stage-footer">
+        <div class="footer-left">
+          <span id="pageSummary">0 张</span>
+          <select id="pageSizeSelect" class="mini-select" title="每页显示张数">
+            <option value="12">12 张 / 页</option>
+            <option value="24" selected>24 张 / 页</option>
+            <option value="48">48 张 / 页</option>
+            <option value="96">96 张 / 页</option>
+          </select>
+        </div>
+
+        <div class="pager-controls">
+          <button class="pager-btn" id="prevPageBtn">‹ 上一页</button>
+          <label class="pager-jump">
+            <span>第</span>
+            <input type="number" id="pageInput" min="1" value="1" aria-label="页码">
+            <span>/ <b id="totalPages">1</b> 页</span>
+          </label>
+          <button class="pager-btn" id="nextPageBtn">下一页 ›</button>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Right Inspector Sidebar -->
+    <aside class="sidebar-right" id="rightPane"></aside>
+  </div>
+
+  <!-- Fullscreen Darkroom Lightbox Viewer -->
+  <div class="lightbox" id="viewer" hidden>
+    <div class="lightbox-stage" id="stage">
+      <div class="lightbox-canvas" id="canvas">
+        <img id="fullImg" draggable="false" alt="">
+        <div id="overlays"></div>
+      </div>
+    </div>
+
+    <div class="lightbox-topbar">
+      <div class="lb-title-group">
+        <strong id="lbTitle"></strong>
+        <span class="lb-counter" id="lbPos"></span>
+      </div>
+      <div class="lb-top-actions">
+        <div class="lb-stars" id="lbStars"></div>
+        <button class="icon-btn lb-btn" id="lbHeart" title="收藏 (空格键)"></button>
+        <button class="icon-btn lb-btn" id="lbClose" title="关闭检视器 (Esc)"><span data-icon="close"></span></button>
+      </div>
+    </div>
+
+    <button class="lb-nav prev" id="lbPrev" title="上一张 (←)">‹</button>
+    <button class="lb-nav next" id="lbNext" title="下一张 (→)">›</button>
+
+    <div class="lightbox-dock" id="lbTools">
+      <button data-mode="none" class="active">原图</button>
+      <button data-mode="box">检测框</button>
+      <button data-mode="mask">像素分割</button>
+      <span class="dock-sep"></span>
+      <button id="zoomOutBtn" title="缩小">−</button>
+      <button id="zoomResetBtn" class="zoom-readout" title="切换 100% / 适应屏幕">100%</button>
+      <button id="zoomInBtn" title="放大">＋</button>
+      <button id="zoomFitBtn">适应屏幕</button>
+      <button id="fullscreenBtn" title="全屏模式 (F)"><span data-icon="maximize"></span></button>
+    </div>
+  </div>
+
+  <!-- Modal: Keyboard Shortcuts & Metric Guide -->
+  <dialog class="studio-modal" id="guideModal">
+    <div class="modal-header">
+      <h2>浏览快捷键与分析指标说明</h2>
+      <button class="icon-btn modal-close" data-close="guideModal"><span data-icon="close"></span></button>
+    </div>
+    <div class="modal-body">
+      <div class="key-grid">
+        <div><kbd>双击图片</kbd><span>进入全屏暗房高清检视</span></div>
+        <div><kbd>←</kbd> <kbd>→</kbd><span>跨页切换上一张 / 下一张</span></div>
+        <div><kbd>Space</kbd><span>快速收藏 / 取消收藏</span></div>
+        <div><kbd>0</kbd> – <kbd>5</kbd><span>快速评定星级（0 清除星级）</span></div>
+        <div><kbd>B</kbd> / <kbd>M</kbd><span>检视器内切换检测框 / 分割蒙版</span></div>
+        <div><kbd>F</kbd> / <kbd>Esc</kbd><span>切换全屏模式 / 退出检视</span></div>
+      </div>
+      <div class="guide-notes">
+        <p>打开图库或翻页后，本页未处理的图片会自动完成定位和分割。选择「评价」再进行穿着、视角、部位分类和美学评分。仅重新分割会保留分类和手动评分。</p>
+        <p><strong>按需范围：</strong>顶部范围可选「本页」或「全部待处理」。「检测」只处理还没有分割结果的图片，不会覆盖已有评价；「评价」只处理已分割但还没评价、或旧版分析中缺少美学分的带脚部图片。右上角「重新检测全部图片」会重置所有评价结果，请谨慎使用。</p>
+        <p><strong>隐私与原图安全：</strong>100% 本地离线运算，不上传任何云端接口；收藏、星级、隐藏与导出均对原图只读无损。</p>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: LAN Pairing -->
+  <dialog class="studio-modal" id="lanModal">
+    <div class="modal-header">
+      <h2>局域网 HTTPS 加密访问</h2>
+      <button class="icon-btn modal-close" data-close="lanModal"><span data-icon="close"></span></button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-desc">在同一 Wi-Fi / 局域网下的手机、平板或另一台电脑浏览器访问以下加密地址：</p>
+      <div class="copy-box">
+        <code id="lanAddress">正在获取…</code>
+        <button class="mini-btn" id="copyLanUrl">复制地址</button>
+      </div>
+      <p class="modal-desc">一次性安全配对码（每次重启服务自动刷新）：</p>
+      <div class="copy-box">
+        <code id="pairCode" class="accent-code">—</code>
+        <button class="mini-btn" id="copyPairCode">复制配对码</button>
+      </div>
+      <p class="modal-desc">自签名证书 SHA-256 指纹（首次信任证书前请核对）：</p>
+      <code class="fingerprint-code" id="fingerprint">—</code>
+    </div>
+  </dialog>
+
+  <!-- Modal: Inference Engine -->
+  <dialog class="studio-modal" id="deviceModal">
+    <div class="modal-header">
+      <h2>本地硬件推理加速引擎</h2>
+      <button class="icon-btn modal-close" data-close="deviceModal"><span data-icon="close"></span></button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-status" id="deviceStatus"></p>
+      <label class="select-field">
+        <span>推理后端选择</span>
+        <select id="engineModeSelect">
+          <option value="cuda">NVIDIA CUDA · 显卡加速（推荐，稳定快速）</option>
+          <option value="trt">TensorRT FP16 · 极致加速（首次编译较慢，后续缓存）</option>
+          <option value="cpu">CPU 模式 · 零显存占用</option>
+        </select>
+      </label>
+      <p class="modal-desc" style="margin-top:10px">4GB 显卡会自动启用分块 SlimSAM。评价阶段会卸载姿态/分割模型，改用 GPU 上的完整精度 CLIP 分类；两阶段轮换使用显存。TensorRT 首次编译很慢，CUDA 已足够快。</p>
+      <div class="provider-table" id="providerList"></div>
+      <div class="modal-actions">
+        <button class="btn-primary full-width" id="applyEngineBtn">应用并预热模型</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Known Directories (LAN Client) -->
+  <dialog class="studio-modal" id="dirsModal">
+    <div class="modal-header">
+      <h2>切换主机已开放的图库目录</h2>
+      <button class="icon-btn modal-close" data-close="dirsModal"><span data-icon="close"></span></button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-desc">如需开放新文件夹，请先在服务器本机点击一次目录选择。</p>
+      <div class="dir-list" id="knownPaths"></div>
+    </div>
+  </dialog>
+
+  <!-- Toast Notification -->
+  <div class="studio-toast" id="toast" hidden></div>
+</body>
+</html>

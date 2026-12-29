@@ -1,0 +1,31 @@
+# Runtime databases, caches, thumbnails, masks, TLS certs, and benchmarks
+/data/
+
+# Local model weights & vendored dependencies
+/models/
+/local_lib/
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.engine
+*.trt
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Local UI review screenshots & agent/IDE configs
+/_review_tmp/
+/.claude/
+/.vscode/
+/.idea/
+Thumbs.db
+.DS_Store
+*.log
+*.tmp
+*.part
