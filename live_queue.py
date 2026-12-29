@@ -79,12 +79,16 @@ def submit(core, data):
         if ids:
             with core.db() as db:
                 marks = ','.join('?' for _ in ids)
-                rows = db.execute(f'SELECT id,token,path,version,analysis FROM images WHERE active=1 AND id IN ({marks})',ids)
-                rows = {r['id']:r for r in rows if Path(r['path']).is_relative_to(core.ROOT)}
-            works = pipeline.get_works(ids) if pipeline else {}
-            ids = [i for i in ids if i in rows and (
-                pipeline._detect_needed(rows[i],works.get(i)) if pipeline else
-                not (rows[i]['analysis'] and rows[i]['version']==core.VERSION))]
+                query = f"""SELECT i.id,i.path FROM images i
+                    WHERE i.active=1 AND i.id IN ({marks})
+                    AND (i.version IS NOT ? OR i.analysis IS NULL OR i.analysis='')"""
+                if pipeline:
+                    query += """ AND NOT EXISTS (
+                        SELECT 1 FROM studio_work w WHERE w.image_id=i.id
+                        AND w.token=i.token AND w.stage IN ('detected','evaluated'))"""
+                pending = {r['id'] for r in db.execute(query,(*ids,core.VERSION))
+                           if Path(r['path']).is_relative_to(core.ROOT)}
+            ids = [i for i in ids if i in pending]
         with _guard:
             if core.state['running']:
                 if _current.closed:

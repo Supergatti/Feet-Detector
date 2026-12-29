@@ -7,7 +7,6 @@ batch export of filtered originals.
 """
 from http.client import HTTPConnection
 import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -17,10 +16,26 @@ import threading
 import time
 import webbrowser
 
-import cv2
-import numpy as np
+STUDIO_PORT = int(os.getenv("FEET_STUDIO_PORT", "5886"))
+if __name__ == "__main__":
+    url = f"http://127.0.0.1:{STUDIO_PORT}/"
+    # Check if Studio Server is already running; if so, simply open the browser tab
+    conn = HTTPConnection("127.0.0.1", STUDIO_PORT, timeout=0.35)
+    try:
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        body = resp.read(2048)
+        if b"Feet Detector" in body:
+            if "--quiet" not in sys.argv:
+                webbrowser.open(url)
+            print(f"Feet Detector Studio 已在运行: {url}", flush=True)
+            raise SystemExit(0)
+    except (ConnectionRefusedError, TimeoutError, PermissionError, OSError):
+        pass
+    finally:
+        conn.close()
+
 from flask import abort, jsonify, request, send_from_directory
-from PIL import Image
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE / "local_lib"))
@@ -34,7 +49,6 @@ import app as core  # noqa: E402
 import networking  # noqa: E402
 
 STUDIO_DIR = BASE / "studio"
-STUDIO_PORT = int(os.getenv("FEET_STUDIO_PORT", "5886"))
 STUDIO_LAN_PORT = int(os.getenv("FEET_STUDIO_LAN_PORT", str(STUDIO_PORT + 1)))
 
 # Point Flask's default static lookup at `studio/` so the shared `/` view and the
@@ -49,94 +63,11 @@ def studio_asset(filename):
     return send_from_directory(STUDIO_DIR, filename, max_age=0)
 
 
-def compute_lab_surface_scores(rgb_crop: np.ndarray, mask_u8: np.ndarray | None, wear: str = "") -> dict:
-    """Fast (<1ms) CIE-Lab whiteness, rosiness, and specular glossiness on an RGB foot crop."""
-    if rgb_crop.size < 120:
-        return {}
-    if mask_u8 is not None and mask_u8.shape[:2] == rgb_crop.shape[:2] and int(np.count_nonzero(mask_u8)) >= 48:
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        eroded = cv2.erode(mask_u8.astype(np.uint8), kernel)
-        roi = eroded > 0 if int(np.count_nonzero(eroded)) >= 32 else (mask_u8 > 0)
-    else:
-        h, w = rgb_crop.shape[:2]
-        roi = np.zeros((h, w), dtype=bool)
-        roi[h // 5 : 4 * h // 5, w // 5 : 4 * w // 5] = True
-
-    lab = cv2.cvtColor(rgb_crop, cv2.COLOR_RGB2LAB).astype(np.float32)
-    fL = lab[:, :, 0][roi] * (100.0 / 255.0)
-    fA = lab[:, :, 1][roi] - 128.0
-    fB = lab[:, :, 2][roi] - 128.0
-    if fL.size < 24:
-        return {}
-
-    p50, p85, p97, p99 = np.percentile(fL, [50.0, 85.0, 97.0, 99.0])
-    spec = float((p97 - p50) + 0.5 * (p99 - p85))
-    gloss = float(np.clip(2.2 + (spec - 7.5) / 25.0 * 7.4, 1.5, 9.8))
-
-    med_raw = float(p50)
-    if wear == "丝袜" and med_raw < 34.0:
-        lo, hi = np.percentile(fL, [78.0, 96.0])
-        boost = min(17.0, (42.0 - med_raw) * 0.62)
-    elif wear in ("丝袜",):
-        lo, hi = np.percentile(fL, [62.0, 94.0])
-        boost = 4.0 if med_raw < 46.0 else 0.0
-    else:
-        lo, hi = np.percentile(fL, [22.0, 94.0])
-        boost = 5.0 if med_raw < 38.0 else 0.0
-
-    sel = (fL >= lo) & (fL <= hi)
-    if int(np.count_nonzero(sel)) < 16:
-        sel = np.ones_like(fL, dtype=bool)
-
-    sL = float(np.median(fL[sel])) + boost
-    sA = float(np.median(fA[sel]))
-    sB = float(np.median(fB[sel]))
-    ita = math.degrees(math.atan2(sL - 50.0, max(sB, 3.0)))
-
-    w_score = float(np.clip(0.55 * ((sL - 35.0) / 44.0 * 9.0 + 1.0) + 0.45 * ((ita + 6.0) / 65.0 * 9.0 + 1.0), 1.2, 9.8))
-    a_p82 = float(np.percentile(fA[sel], 82.0))
-    eff_a = 0.55 * sA + 0.45 * a_p82
-    r_score = float(np.clip(2.3 + (eff_a - 2.0) / 16.5 * 7.1 - max(0.0, (sB - 23.0) * 0.07), 1.2, 9.8))
-
-    return {
-        "white": round(w_score, 1),
-        "rosy": round(r_score, 1),
-        "gloss": round(gloss, 1),
-    }
-
-
-def _patch_analyzer_with_surface_metrics() -> None:
-    """Wrap vision.Analyzer.analyze so newly detected feet automatically include white/rosy/gloss/beauty."""
-    import vision
-
-    orig_analyze = vision.Analyzer.analyze
-
-    def enriched_analyze(self, im: Image.Image, output, found=None):
-        res = orig_analyze(self, im, output, found)
-        feet = res.get("feet") or []
-        if not feet:
-            return res
-
-        from studio_scoring import apply_surface_metrics
-        res.update(apply_surface_metrics(np.asarray(im), feet, None))
-        return res
-
-    vision.Analyzer.analyze = enriched_analyze
-
-
-_patch_analyzer_with_surface_metrics()
+core.app.config['STUDIO_METRICS'] = True
 
 import studio_pipeline as pipeline  # noqa: E402
 
 pipeline.ensure_schema()
-
-
-_EVAL_STRIP_KEYS = (
-    "status", "feet", "pixels", "percent", "mask_version", "segmented", "white", "rosy", "gloss", "beauty",
-    "comment", "est_size", "focus_status", "vlm_angle", "vlm_part", "vlm_parts",
-    "vlm_wear", "vlm_wear_detail", "stage", "stage_label", "needs_detect",
-    "needs_eval", "manual", "manual_scores",
-)
 
 
 def _load_vlm_bridge_map() -> dict[str, dict]:
@@ -194,43 +125,16 @@ def get_vlm_bridge() -> dict[str, dict]:
 @core.app.get("/api/studio-list")
 def studio_gallery():
     """`/api/list` plus two-stage work state, manual scores and legacy VLM data."""
-    resp = core.gallery()
-    if resp.status_code != 200:
-        return resp
-    payload = resp.get_json()
-    items = payload.get("items") or []
+    payload = core.gallery_payload(studio=True)
+    items = payload['items']
     if not items:
-        return jsonify(payload)
-    works = pipeline.get_works(None if len(items) > 800 else [int(i["id"]) for i in items])
+        return core.gallery_response(payload)
     bridge = get_vlm_bridge()
     for item in items:
-        work = works.get(int(item["id"]))
-        token_ok = bool(work and work["token"] == item.get("token"))
-        evaluated_by_work = False
-        if token_ok and work["stage"] == "detected":
-            try:
-                detection = json.loads(work["detection"]) if work["detection"] else {"status": "未检出", "feet": []}
-            except Exception:
-                detection = {"status": "未检出", "feet": []}
-            for key in _EVAL_STRIP_KEYS:
-                item.pop(key, None)
-            item.update(detection)
-            item["stage"] = "detected"
-        elif token_ok and work["stage"] == "evaluated":
-            if work["evaluation"]:
-                try:
-                    evaluation = json.loads(work["evaluation"])
-                    for key in pipeline.AESTHETIC_KEYS:
-                        item.pop(key, None)
-                    item.update(evaluation)
-                    evaluated_by_work = True
-                except Exception:
-                    pass
-            item["stage"] = "evaluated"
-        elif item.get("status") and item.get("status") != "待分析":
-            item["stage"] = "evaluated"
-        else:
-            item["stage"] = "idle"
+        evaluated_by_work = item.pop('_evaluated')
+        manual_json = item.pop('_manual')
+        stage = item.pop('_stage')
+        item['stage'] = stage or ('evaluated' if item.get('status') != '待分析' else 'idle')
 
         if bridge:
             norm_p = os.path.normcase(os.path.abspath(item["path"]))
@@ -243,9 +147,9 @@ def studio_gallery():
                         item[k] = v
 
         manual = None
-        if token_ok and work and work["manual"]:
+        if manual_json:
             try:
-                manual = json.loads(work["manual"])
+                manual = json.loads(manual_json)
             except Exception:
                 manual = None
         if manual:
@@ -254,9 +158,6 @@ def studio_gallery():
                     item[key] = manual[key]
             item["manual_scores"] = manual
         item["manual"] = bool(manual)
-        for foot in item.get("feet") or []:
-            foot.pop("surfaces", None)
-            foot.pop("keypoints", None)
 
         stage = item["stage"]
         feet = item.get("feet") or []
@@ -276,7 +177,7 @@ def studio_gallery():
                 else (bool(feet) and not bool(manual) and not has_scores)
             )
             item["stage_label"] = "待评价" if item["needs_eval"] else "已评价"
-    return jsonify(payload)
+    return core.gallery_response(payload)
 
 
 @core.app.post("/api/studio-control")
@@ -438,22 +339,6 @@ def export_copy():
 def main() -> None:
     os.chdir(BASE)
     url = f"http://127.0.0.1:{STUDIO_PORT}/"
-
-    # Check if Studio Server is already running; if so, simply open the browser tab
-    conn = HTTPConnection("127.0.0.1", STUDIO_PORT, timeout=0.35)
-    try:
-        conn.request("GET", "/")
-        resp = conn.getresponse()
-        body = resp.read(2048)
-        if b"Feet Detector" in body:
-            if "--quiet" not in sys.argv:
-                webbrowser.open(url)
-            print(f"Feet Detector Studio 已在运行: {url}", flush=True)
-            return
-    except (ConnectionRefusedError, TimeoutError, PermissionError, OSError):
-        pass
-    finally:
-        conn.close()
 
     from waitress import create_server
 

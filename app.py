@@ -1,4 +1,5 @@
 import networking
+import gzip
 import hashlib
 import json
 import os
@@ -19,11 +20,13 @@ from PIL import Image, ImageOps
 BASE = Path(__file__).resolve().parent
 ROOT = Path(os.getenv("FEET_LIBRARY", r"E:\Test")).resolve()
 CACHE = BASE/'data'/'test-cache'
-DB = BASE/'data'/'test-library.db'
+DB = Path(os.getenv('FEET_DATABASE') or BASE/'data'/'test-library.db')
 CACHE.mkdir(exist_ok=True,parents=True)
 VERSION = '2.1'
 app = Flask(__name__,static_folder='ui',static_url_path='/ui')
 app.config['MAX_CONTENT_LENGTH'] = 4096
+app.json.ensure_ascii = False
+app.json.sort_keys = False
 lock = threading.RLock()
 picker = threading.Lock()
 worker = None
@@ -101,6 +104,7 @@ def get_analyzer():
                 accelerator.BACKEND=engine['mode']
                 from vision import Analyzer
                 analyzer=Analyzer()
+                analyzer.enrich=app.config.get('STUDIO_METRICS',False)
                 engine.update(status='就绪')
             except Exception:
                 engine.update(status='加载失败')
@@ -152,6 +156,23 @@ def raise_error(error):
     raise error
 
 
+def decoded_rgb(origin):
+    """Load before the source file closes. Avoid copying already oriented RGB pixels."""
+    if origin.getexif().get(274,1) != 1:
+        origin = ImageOps.exif_transpose(origin)
+    if origin.mode != 'RGB':
+        return origin.convert('RGB')
+    origin.load()
+    return origin
+
+
+def read_rgb(path):
+    with Image.open(path) as origin:
+        if origin.format not in ('JPEG','PNG','MPO'):
+            raise ValueError('文件内容不是 JPEG 或 PNG')
+        return decoded_rgb(origin)
+
+
 def read_image(path, thumbnail=False):
     with Image.open(path) as origin:
         if origin.format not in ('JPEG','PNG','MPO'): raise ValueError('文件内容不是 JPEG 或 PNG')
@@ -165,9 +186,7 @@ def read_image(path, thumbnail=False):
             origin.draft('RGB',(740,740))
             origin.thumbnail((740,740))
             return ImageOps.exif_transpose(origin).convert('RGB'),info,size
-        if ex.get(274,1)==1 and origin.mode=='RGB':
-            return origin.copy(),info
-        return ImageOps.exif_transpose(origin).convert('RGB'),info
+        return decoded_rgb(origin),info
 
 
 def stamp(p):
@@ -214,12 +233,18 @@ def failure(name,e,job=None):
 def import_files():
     with db() as c:
         old={r['path']:r for r in c.execute('SELECT id,path,stamp,token,active FROM images')}
+    # One directory listing replaces thousands of individual thumbnail probes.
+    cached=None
+    if len(old)>256:
+        with os.scandir(CACHE) as entries:
+            cached={e.name[:-4] for e in entries if e.name.endswith('.jpg') and e.is_file()}
     valid=set()
     for path in files():
         if import_stop.is_set(): return
         try:
             row=old.get(str(path))
-            if not row or row['stamp']!=stamp(path) or not (CACHE/(row['token']+'.jpg')).exists():
+            if (not row or row['stamp']!=stamp(path)
+                    or (row['token'] not in cached if cached is not None else not (CACHE/(row['token']+'.jpg')).exists())):
                 index(path)
                 with db() as c:
                     row=c.execute('SELECT id,active FROM images WHERE path=?',(str(path),)).fetchone()
@@ -231,7 +256,8 @@ def import_files():
             valid.add(row['id'])
             with stream:
                 ready.append(row['id'])
-                stream.notify_all()
+                if state.get('running') and state.get('scope') in ('global','force'):
+                    stream.notify_all()
         except Exception as e:
             failure(path.name,e,importing)
         importing.update(done=len(valid))
@@ -470,38 +496,92 @@ def set_engine():
 
 @app.get('/api/list')
 def gallery():
+    return gallery_response(gallery_payload())
+
+
+def gallery_response(payload):
+    response = jsonify(payload)
+    if payload['full'] and response.calculate_content_length() > 65536:
+        response.vary.add('Accept-Encoding')
+        if request.accept_encodings['gzip'] > 0:
+            response.set_data(gzip.compress(response.get_data(), compresslevel=1))
+            response.headers['Content-Encoding'] = 'gzip'
+    return response
+
+
+def gallery_payload(studio=False):
+    """Build a single snapshot. Fetch only the active stage, never both large JSON blobs."""
     since=request.args.get('since',type=int)
     with revision_lock:
         root=ROOT
         cursor=revision
         full=(request.args.get('instance')!=instance or since is None or since>cursor or
               (history and since<history[0][0]-1))
-        changes=set() if full else {k for seq,k in history if seq>since}
+        changes=set()
+        if not full:
+            for seq,k in reversed(history):
+                if seq<=since:
+                    break
+                changes.add(k)
+                if k is None or len(changes)>800:
+                    break
         full=bool(full or None in changes or len(changes)>800)
-    rows=[]
-    if full or changes:
-        with db() as c:
-            if full:
-                rows=c.execute('SELECT * FROM images WHERE active=1 ORDER BY path').fetchall()
-            else:
-                placeholders=','.join('?' for _ in changes)
-                rows=c.execute(f'SELECT * FROM images WHERE active=1 AND id IN ({placeholders})',tuple(changes)).fetchall()
-    rows=[r for r in rows if Path(r['path']).is_relative_to(root)]
-    counts=Counter(r['digest'] for r in rows)
-    items=[]
-    for r in rows:
-        path=Path(r['path'])
-        item={key:r[key] for key in ('id','path','w','h','bytes','token','rating','fav','hidden')}
-        item.update(name=path.name,folder=str(path.parent.relative_to(root)),dup=counts[r['digest']]>1,
-                    exif=json.loads(r['exif']))
-        item.update(json.loads(r['analysis']) if r['analysis'] and r['version']==VERSION else dict(status='待分析',feet=[]))
-        for foot in item.get('feet') or []:
-            foot.pop('surfaces',None)
-            foot.pop('keypoints',None)
-        items.append(item)
-    return jsonify(items=items,root=str(root),state=state.copy(),importing=importing.copy(),
+    payload = dict(items=[],root=str(root),state=state.copy(),importing=importing.copy(),
                    engine=engine_state(),local=networking.local(),full=full,instance=instance,revision=cursor)
-
+    if not full and not changes:
+        return payload
+    fields = 'i.id,i.path,i.w,i.h,i.bytes,i.token,i.rating,i.fav,i.hidden,i.exif'
+    join = ''
+    analysis = 'CASE WHEN i.version=? THEN i.analysis END'
+    if studio:
+        join = ' LEFT JOIN studio_work w ON w.image_id=i.id AND w.token=i.token'
+        fields += ',w.stage,w.manual'
+        analysis = ("CASE WHEN w.stage='detected' THEN w.detection "
+                    "WHEN w.stage='evaluated' AND w.evaluation!='' THEN w.evaluation "
+                    "ELSE "+analysis+" END")
+        fields += ",CASE WHEN w.stage='evaluated' AND w.evaluation!='' THEN 1 ELSE 0 END AS evaluated"
+    query = f'SELECT {fields},{analysis} AS result FROM images i{join} WHERE i.active=1'
+    args = [VERSION]
+    if full:
+        query += ' ORDER BY i.path'
+    else:
+        query += ' AND i.id IN ('+','.join('?' for _ in changes)+')'
+        args.extend(changes)
+    counts = Counter()
+    folders = {}
+    with db() as c:
+        for r in c.execute(query,args):
+            folder,name = os.path.split(r['path'])
+            if folder not in folders:
+                try:
+                    folders[folder] = str(Path(folder).relative_to(root))
+                except ValueError:
+                    folders[folder] = None
+            if folders[folder] is None:
+                continue
+            item={key:r[key] for key in ('id','path','w','h','bytes','token','rating','fav','hidden')}
+            item.update(name=name,folder=folders[folder],exif=json.loads(r['exif'] or '{}'))
+            result = None
+            if r['result']:
+                try:
+                    result = json.loads(r['result'])
+                except ValueError:
+                    pass
+            if not isinstance(result,dict):
+                result = dict(status='未检出' if studio and r['stage']=='detected' else '待分析',feet=[])
+            item.update(result)
+            if studio:
+                item['_stage'] = r['stage']
+                item['_manual'] = r['manual']
+                item['_evaluated'] = bool(r['evaluated'])
+            for foot in item.get('feet') or []:
+                foot.pop('surfaces',None)
+                foot.pop('keypoints',None)
+            counts[r['token']] += 1
+            payload['items'].append(item)
+    for item in payload['items']:
+        item['dup'] = counts[item['token']] > 1
+    return payload
 
 
 @app.get('/shared/live.js')

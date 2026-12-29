@@ -183,32 +183,68 @@ class Segmenter:
             yield clean(mask[:dy,:dx], best < 85)
 
 
-def segment_feet(segmenter, im, feet, output, check=lambda: None):
+_BIT_COUNTS = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)
+
+
+class PackedUnion:
+    """One bit per pixel, high bit first, with each PNG row starting on a byte."""
+    def __init__(self, size):
+        self.size = size
+        w, h = size
+        self.rows = np.zeros((h, (w+7)//8), dtype=np.uint8)
+        self.area = 0
+
+    def add(self, box, mask, pixels):
+        x,y,X,Y = box
+        offset = x % 8
+        # Operate on the touched bytes only. Zero padding keeps both neighbours intact.
+        data = np.pad(mask, ((0,0),(offset,0))) if offset else mask
+        bits = np.packbits(data, axis=1, bitorder='big')
+        region = self.rows[y:Y, x//8:(X+7)//8]
+        if self.area:
+            pixels -= int(_BIT_COUNTS[region & bits].sum())
+        region |= bits
+        self.area += pixels
+
+    def save(self, output):
+        with Image.frombytes('1', self.size, self.rows.tobytes()) as binary:
+            binary.save(output, format='PNG', compress_level=1)
+
+
+def segment_feet(segmenter, im, feet, output, check=lambda: None, timings=None):
     from vision import sharpness
     from studio_scoring import surface_variants
-    union = np.zeros((im.height, im.width), np.uint8)
     check()
-    rgb = np.asarray(im)
+    union = PackedUnion(im.size)
+    measured = 0.
     for f in feet:
         for k in ('white','rosy','gloss','beauty','mask_box','surfaces'):
             f.pop(k, None)
         f.update(pixels=None, sharp=None)
     for f, mask in zip(feet, segmenter(im, feet, check)):
         check()
-        if mask is None or mask.sum() < 48:
+        pixels = cv2.countNonZero(mask) if mask is not None else 0
+        if pixels < 48:
             f['seg_quality'] = min(39, f['seg_quality'])
             f.pop('mask_box', None)
             continue
-        x,y,X,Y = f['mask_box']
-        union[y:Y,x:X] |= mask
-        f.update(pixels=int(mask.sum()), sharp=sharpness(im.crop((x,y,X,Y)),mask))
-        # Store independent measurements before union so overlapping boxes never mix feet.
+        began = time.monotonic()
+        box = f['mask_box']
+        union.add(box, mask, pixels)
+        with im.crop(tuple(box)) as crop:
+            rgb = np.asarray(crop)
+        f.update(pixels=pixels, sharp=sharpness(rgb,mask))
         check()
-        f['surfaces'] = surface_variants(rgb[y:Y,x:X],mask)
+        f['surfaces'] = surface_variants(rgb,mask)
+        del rgb
+        measured += time.monotonic() - began
     check()
-    area = int(union.sum())
+    area = union.area
+    began = time.monotonic()
     if area:
-        Image.fromarray(union*255).convert('1').save(output)
+        union.save(output)
+    if timings is not None:
+        timings.update(measure=round(measured*1000),png=round((time.monotonic()-began)*1000))
     return dict(status='待确认' if all(f.get('uncertain') or not f['pixels'] for f in feet) else '已检出',
-                feet=feet, pixels=area or None, percent=round(area*100/union.size,4) if area else None,
+                feet=feet, pixels=area or None, percent=round(area*100/(im.width*im.height),4) if area else None,
                 segmented=True, mask_version=str(time.time_ns()))

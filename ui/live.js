@@ -1,7 +1,7 @@
 // Keep a single replaceable queue per visible page. Only its owner can replace it.
 function livePage(getPage) {
   const owner = Math.random().toString(36).slice(2)+Date.now();
-  let timer, sending=false, stopped=false, key='', submitted='', queued=false;
+  let timer, scheduled='', sending=false, stopped=false, key='', submitted='', queued=false;
   function schedule() {
     const {root,number,items,pending}=getPage();
     const page=JSON.stringify([serverInstance,root,number]);
@@ -13,13 +13,18 @@ function livePage(getPage) {
       queued=false;
       if (job.phase==='已停止') stopped=true;
     }
+    const blocked=stopped || !root || document.hidden || sending || (job.running && !ours);
+    if(timer && scheduled===signature && !blocked)return;
     clearTimeout(timer);
-    if (stopped || !root || document.hidden || sending) return;
-    if (job.running && !ours) { submitted=''; return; }
+    timer=null;
+    if (job.running && !ours) submitted='';
+    if (blocked) return;
     if (signature===submitted) return;
     const ids=items.filter(pending).map(i=>i.id);
     if (!ids.length && !ours) { submitted=signature; return; }
+    scheduled=signature;
     timer=setTimeout(async()=>{
+      timer=null;
       if (document.hidden || stopped || sending || key!==page) return;
       sending=true;
       try {
@@ -37,8 +42,8 @@ function livePage(getPage) {
       }
     },140);
   }
-  function stop(){ clearTimeout(timer); stopped=true; }
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(timer)});
+  function stop(){ clearTimeout(timer); timer=null; stopped=true; }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);timer=null;}});
   return {schedule,stop};
 }
 
@@ -83,8 +88,10 @@ function nextRefresh(refresh) {
 function showTimings() {
   const out=document.getElementById('inferenceTimes');
   const t=job.timings || {};
-  out.textContent=Object.entries({load:'模型加载',detect:'定位',segment:'分割与测量',write:'写入'})
+  out.title=Object.entries({measure:'局部测量',png:'蒙版编码与保存'})
     .filter(([key])=>t[key]!=null).map(([key,label])=>label+' '+t[key]+' ms').join(' · ');
+  out.textContent=Object.entries({load:'模型加载',detect:'定位',decode:'读取',segment:'分割与测量',classify:'评价',write:'写入'})
+    .filter(([key])=>t[key]!=null && (t[key]>0 || !['load','decode'].includes(key))).map(([key,label])=>label+' '+t[key]+' ms').join(' · ');
   out.hidden=!out.textContent;
 }
 

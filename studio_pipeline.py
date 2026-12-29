@@ -26,13 +26,9 @@ import threading
 import time
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
-import accelerator
 import app as core
-import vision
-from studio_scoring import apply_surface_metrics
 
 DETECT_KEYS = ('box', 'source', 'score', 'partial', 'angle', 'side', 'full', 'uncertain')
 AESTHETIC_KEYS = ('white', 'rosy', 'gloss', 'beauty')
@@ -69,6 +65,9 @@ def ensure_schema() -> None:
             detected_at REAL,
             evaluated_at REAL
         )''')
+        # Avoid decoding every saved mask record on every launch.
+        if c.execute("SELECT 1 FROM settings WHERE key='studio_segmented_migration_1'").fetchone():
+            return
         # Migration from the earlier "box-only detect" stage: those rows never
         # produced a mask, so drop them and let the new detect+segment stage
         # pick the images up again.
@@ -76,7 +75,8 @@ def ensure_schema() -> None:
         for row in rows:
             det = _loads(row['detection'], {}) or {}
             if not det.get('segmented'):
-                c.execute('DELETE FROM studio_work WHERE image_id=?', (row['image_id'],))
+                c.execute('DELETE FROM studio_work WHERE image_id=? AND manual IS NULL', (row['image_id'],))
+        c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('studio_segmented_migration_1','1')")
 
 
 def get_work(image_id: int):
@@ -160,7 +160,7 @@ def detail_feet(feet) -> list:
 
 
 # ── Stage 1: locate + segment ─────────────────────────────────
-def _locate_feet(analyzer, path, full_w, full_h) -> list:
+def _locate_feet(analyzer, path, full_w, full_h):
     """YOLOX + RTMW pose location, reproducing analyze_path's draft preview logic."""
     path = Path(path)
     with Image.open(path) as src:
@@ -170,13 +170,13 @@ def _locate_feet(analyzer, path, full_w, full_h) -> list:
         full_h = int(full_h or oriented[1])
         if src.format in ('JPEG', 'MPO') and min(src.size) >= 2200:
             src.draft('RGB', (1000, 1000))
-        preview = ImageOps.exif_transpose(src).convert('RGB')
+        preview = core.decoded_rgb(src)
     found = analyzer.locate(preview)
     if not found:
-        return []
+        return [], None
     feet = basic_feet(found)
     if not feet:
-        return []
+        return [], None
     sx = full_w / max(1, preview.width)
     sy = full_h / max(1, preview.height)
     for f in feet:
@@ -189,7 +189,7 @@ def _locate_feet(analyzer, path, full_w, full_h) -> list:
             max(0, min(full_w, int(round(X * sx)))),
             max(0, min(full_h, int(round(Y * sy)))),
         ]
-    return feet
+    return feet, preview if preview.size == (full_w,full_h) else None
 
 
 def detect_and_segment(analyzer, path, full_w, full_h, token) -> dict:
@@ -206,13 +206,16 @@ def detect_and_segment(analyzer, path, full_w, full_h, token) -> dict:
         core.state['timings']['load'] += round((time.monotonic()-before)*1000)
         core.check()
     started = time.monotonic()
-    feet = _locate_feet(analyzer, path, full_w, full_h)
+    feet, im = _locate_feet(analyzer, path, full_w, full_h)
     core.check()
     core.state['timings'] = dict(load=core.state.get('timings',{}).get('load',0),
                                   detect=round((time.monotonic()-started)*1000))
     if not feet:
         return {'status': '未检出', 'feet': [], 'segmented': True, 'pixels': 0, 'percent': 0}
-    im, _ = core.read_image(path)
+    read_start = time.monotonic()
+    if im is None:
+        im = core.read_rgb(path)
+    core.state['timings']['decode'] = round((time.monotonic()-read_start)*1000)
     w, h = im.size
     for f in feet:
         x, y, X, Y = f['box']
@@ -223,7 +226,9 @@ def detect_and_segment(analyzer, path, full_w, full_h, token) -> dict:
     core.check()
     core.state['timings']['load'] += round((time.monotonic()-began)*1000)
     began = time.monotonic()
-    result = vision.segment_feet(segmenter, im, feet, core.CACHE / (token + '.new.png'), core.check)
+    from segmentation import segment_feet
+    result = segment_feet(segmenter, im, feet, core.CACHE / (token + '.new.png'),
+                          core.check, core.state['timings'])
     core.state['timings']['segment'] = round((time.monotonic()-began)*1000)
     core.check()
     return result
@@ -235,7 +240,12 @@ def _classify_and_score(classifier, path, token, detection) -> dict:
     feet = detail_feet(detection.get('feet') or [])
     if not feet:
         return {'status': '未检出', 'feet': [], 'pixels': 0, 'percent': 0}
-    im, _ = core.read_image(path)
+    from studio_scoring import apply_surface_metrics
+    started = time.monotonic()
+    im = core.read_rgb(path)
+    core.state['timings'] = dict(load=core.state.get('timings',{}).get('load',0),
+                                  decode=round((time.monotonic()-started)*1000))
+    started = time.monotonic()
     w, h = im.size
     for f in feet:
         x, y, X, Y = f['box']
@@ -258,10 +268,12 @@ def _classify_and_score(classifier, path, token, detection) -> dict:
         if mask_file.is_file():
             try:
                 with Image.open(mask_file) as m_im:
+                    import numpy as np
                     union_mask = np.asarray(m_im.convert('L')) > 0
             except Exception:
                 union_mask = None
-    scores = apply_surface_metrics(np.asarray(im), feet, union_mask)
+    scores = apply_surface_metrics(im, feet, union_mask)
+    core.state['timings']['classify'] = round((time.monotonic()-started)*1000)
     status = '待确认' if all(f.get('uncertain') or f.get('seg_quality',100)<40 for f in feet) else '已检出'
     result = {
         'status': status,
@@ -276,6 +288,7 @@ def _classify_and_score(classifier, path, token, detection) -> dict:
 
 # ── GPU model rotation ─────────────────────────────────────────
 def _clear_providers(names) -> None:
+    import accelerator
     for name in names:
         accelerator.providers.pop(name, None)
 
@@ -318,6 +331,8 @@ def _prepare_detect():
 def _get_classifier():
     global _classifier
     if _classifier is None:
+        import accelerator
+        import vision
         accelerator.BACKEND = core.engine['mode']
         core.engine['status'] = '加载分类模型'
         try:
@@ -332,11 +347,9 @@ def _get_classifier():
 def _prepare_evaluate():
     """Release pose/SlimSAM before CLIP loads on the 4GB GPU."""
     analyzer = core.analyzer
-    if analyzer is not None:
+    if analyzer is not None and any(k in vars(analyzer) for k in ('pose','fallback','segment','classify')):
         _unload_detect_models(analyzer)
-    accelerator.BACKEND = core.engine['mode']
-    _clear_providers(_DETECT_PROVIDERS)
-    gc.collect()
+    core.check()
     return _get_classifier()
 
 
@@ -437,21 +450,40 @@ def _eval_needed(row, work) -> bool:
     return False
 
 
-def _fetch_rows(scope, ids=None, image_id=None) -> list:
-    with core.db() as c:
-        if scope == 'page':
-            ids = [int(x) for x in (ids or [])]
-            if not ids:
-                return []
-            marks = ','.join('?' for _ in ids)
-            rows = c.execute(f'SELECT * FROM images WHERE active=1 AND id IN ({marks})', tuple(ids)).fetchall()
-            order = {value: i for i, value in enumerate(ids)}
-            rows = sorted(rows, key=lambda r: order.get(int(r['id']), 0))
-        elif scope == 'one':
-            rows = c.execute('SELECT * FROM images WHERE active=1 AND id=?', (int(image_id),)).fetchall()
+def _targets(stage,scope,ids,image_id,force):
+    """Scan the active library once, retaining only ids for a batch."""
+    selected = [image_id] if scope=='one' else ids
+    args = () if scope=='all' else tuple(selected)
+    join = ''
+    fields = 'i.id,i.path'
+    unconditional = force or scope=='one'
+    if not unconditional:
+        join = ' LEFT JOIN studio_work w ON w.image_id=i.id AND w.token=i.token'
+        fields += ',i.token,i.version,w.stage'
+        if stage=='detect':
+            fields += ",(i.analysis IS NOT NULL AND i.analysis!='') AS analysis"
         else:
-            rows = c.execute('SELECT * FROM images WHERE active=1 ORDER BY path').fetchall()
-    return [r for r in rows if Path(r['path']).is_relative_to(core.ROOT)]
+            fields += """,w.manual,(w.evaluation IS NOT NULL AND w.evaluation!='') AS evaluation,
+                        CASE WHEN w.stage='detected' THEN w.detection END AS detection,
+                        CASE WHEN w.stage IS NULL OR (w.stage='evaluated' AND
+                            (w.evaluation IS NULL OR w.evaluation='')) THEN i.analysis END AS analysis"""
+    query = f'SELECT {fields} FROM images i{join} WHERE i.active=1'
+    if args:
+        query += ' AND i.id IN ('+','.join('?' for _ in args)+')'
+    else:
+        query += ' ORDER BY i.path'
+    result = []
+    needed = _detect_needed if stage=='detect' else _eval_needed
+    with core.db() as c:
+        for row in c.execute(query,args):
+            if not unconditional and not needed(row,row if row['stage'] else None):
+                continue
+            if Path(row['path']).is_relative_to(core.ROOT):
+                result.append(row['id'])
+    if args:
+        order = {k:n for n,k in enumerate(args)}
+        result.sort(key=order.get)
+    return result
 
 
 def start(stage: str, scope: str = 'page', ids=None, image_id=None, force: bool = False):
@@ -472,17 +504,7 @@ def start(stage: str, scope: str = 'page', ids=None, image_id=None, force: bool 
     with core.lock:
         if core.state.get('running'):
             return False, '已有检测或评价任务正在运行'
-        rows = _fetch_rows(scope, ids, image_id)
-        works = get_works(None) if len(rows) > 800 else get_works([int(r['id']) for r in rows] if rows else [])
-        targets = []
-        for row in rows:
-            work = works.get(int(row['id']))
-            if stage == 'detect':
-                if force or scope == 'one' or _detect_needed(row, work):
-                    targets.append(int(row['id']))
-            else:
-                if scope == 'one' or force or _eval_needed(row, work):
-                    targets.append(int(row['id']))
+        targets = _targets(stage,scope,ids,image_id,force)
         if not targets:
             return False, '没有待检测的图片' if stage == 'detect' else '没有待评价的图片'
         core.pause.clear()
@@ -515,9 +537,7 @@ def _run(stage: str, ids) -> None:
         else:
             classifier = None
             analyzer = None
-            core.state.update(phase='加载分类模型')
-            classifier = _prepare_evaluate()
-            core.state.update(phase='评价中')
+            core.state.update(phase='准备评价',timings={})
 
         for index, row_id in enumerate(ids):
             core.check()
@@ -580,19 +600,20 @@ def _run(stage: str, ids) -> None:
                     candidate = _loads(work['detection'], None)
                     if candidate is not None and candidate.get('segmented'):
                         det = candidate
-                if det is None and work is None and row['analysis'] and row['version'] == core.VERSION:
+                if det is None and (not token_ok or work['stage']=='evaluated') and row['analysis'] and row['version'] == core.VERSION:
                     analysis = _loads(row['analysis'], {}) or {}
                     det = {
                         'status': analysis.get('status', '未检出'),
                         'feet': detail_feet(analysis.get('feet') or []),
                         'pixels': analysis.get('pixels'),
                         'percent': analysis.get('percent'),
+                        'mask_version': analysis.get('mask_version'),
                     }
                 if det is None:
                     # Evaluating a never-segmented image: run stage 1 first, rotating GPU models.
                     core.state.update(phase='加载姿态与分割模型')
-                    analyzer = _prepare_detect()
                     classifier = None
+                    analyzer = _prepare_detect()
                     core.state.update(phase='检测分割中')
                     began = time.monotonic()
                     det = detect_and_segment(analyzer, path, row['w'], row['h'], token)
@@ -609,15 +630,22 @@ def _run(stage: str, ids) -> None:
                     _upsert_detection(row_id, token, det_json, time.time())
                     core.publish(row_id)
                     elapsed += time.monotonic() - began
-                    core.state.update(phase='加载分类模型')
-                    classifier = _prepare_evaluate()
                     analyzer = None
-                    core.state.update(phase='评价中')
 
                 if det.get('feet'):
+                    core.check()
+                    if classifier is None:
+                        core.state.update(phase='加载分类模型')
+                        started = time.monotonic()
+                        classifier = _prepare_evaluate()
+                        core.state['timings'] = dict(load=round((time.monotonic()-started)*1000))
+                    core.check()
+                    core.state.update(phase='评价中')
                     before = core.stamp(path)
                     began = time.monotonic()
                     result = _classify_and_score(classifier, path, token, det)
+                    core.check()
+                    write_start = time.monotonic()
                     if core.stamp(path) != before:
                         raise ValueError('评价期间原图已变化，请刷新图库')
                     det_basic = {
@@ -631,6 +659,7 @@ def _run(stage: str, ids) -> None:
                     det_json = json.dumps(det_basic, ensure_ascii=False, separators=(',', ':'))
                     eval_json = json.dumps(result, ensure_ascii=False, separators=(',', ':'))
                     _upsert_evaluation(row_id, token, det_json, eval_json, time.time())
+                    core.state['timings']['write'] = round((time.monotonic()-write_start)*1000)
                     elapsed += time.monotonic() - began
                     done += 1
                     core.state.update(done=done, seconds=round(elapsed / done, 2))

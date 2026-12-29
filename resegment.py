@@ -64,7 +64,6 @@ def start(core, data):
 
 
 def refresh(core, segmenter, row):
-    import numpy as np
     from segmentation import segment_feet
     from studio_scoring import apply_surface_metrics
     path = Path(row['path'])
@@ -73,7 +72,7 @@ def refresh(core, segmenter, row):
     raw = source(row, core.VERSION)
     result = json.loads(raw)
     feet = result['feet']
-    im, _ = core.read_image(path)
+    im = core.read_rgb(path)
     if not feet or any(not (0 <= x < X <= im.width and 0 <= y < Y <= im.height)
                        for x,y,X,Y in (f['box'] for f in feet)):
         raise ValueError('检测框无效，请重新检测')
@@ -90,7 +89,7 @@ def refresh(core, segmenter, row):
     tmp = core.CACHE / (token+'.resegment.png')
     try:
         began = time.monotonic()
-        geometry = segment_feet(segmenter, im, feet, tmp, core.check)
+        geometry = segment_feet(segmenter, im, feet, tmp, core.check, core.state["timings"])
         core.state['timings']['segment'] = round((time.monotonic()-began)*1000)
         if separate:
             geometry['mask_version'] = 'studio-' + geometry['mask_version']
@@ -99,7 +98,7 @@ def refresh(core, segmenter, row):
         result.update(geometry)
         evaluated = row['stage'] != 'detected'
         if evaluated:
-            result.update(apply_surface_metrics(np.asarray(im), feet, None))
+            result.update(apply_surface_metrics(im, feet, None))
         encoded = json.dumps(result,ensure_ascii=False,separators=(',',':'))
         if evaluated and row['stage']:
             geometry['feet'] = [{k:v for k,v in f.items() if k not in
@@ -137,7 +136,7 @@ def refresh(core, segmenter, row):
                     old.update(geometry, feet=combined)
                     for k in ('white','rosy','gloss','beauty'):
                         old.pop(k,None)
-                    old.update(apply_surface_metrics(np.asarray(im),combined,None))
+                    old.update(apply_surface_metrics(im,combined,None))
                     db.execute('UPDATE images SET analysis=? WHERE id=?',(json.dumps(old), row['id']))
             if geometry['pixels']:
                 tmp.replace(output)
@@ -160,6 +159,7 @@ def run(core, query, targets):
                 pipeline._release_classifier()
             if core.analyzer is None:
                 core.analyzer = Analyzer(warm_pose=False)
+                core.analyzer.enrich = bool(pipeline)
             elif 'classify' in vars(core.analyzer):
                 core.analyzer.unload('classify')
             core.check()

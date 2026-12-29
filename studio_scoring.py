@@ -77,15 +77,16 @@ def _score_variant(fL,fA,fB,med_raw,gloss,wear):
     }
 
 
-def apply_surface_metrics(rgb_full: np.ndarray, feet: list, union_mask: np.ndarray | None) -> dict:
+def apply_surface_metrics(rgb_full, feet: list, union_mask: np.ndarray | None) -> dict:
     """Add per-foot white/rosy/gloss/beauty and return top-level maxima.
 
-    ``rgb_full`` is an HxWx3 RGB array; ``union_mask`` is a boolean HxW array
+    ``rgb_full`` is a PIL image or HxWx3 RGB array; ``union_mask`` is a boolean HxW array
     (or None when segmentation produced no mask).  Mirrors the original
     studio_server analyzer patch exactly.
     """
     whites, rosies, glosses, beauties = [], [], [], []
-    height, width = rgb_full.shape[:2]
+    is_array = isinstance(rgb_full,np.ndarray)
+    height, width = rgb_full.shape[:2] if is_array else (rgb_full.height, rgb_full.width)
     for f in feet:
         if not isinstance(f, dict) or f.get("seg_quality",100) < 40:
             continue
@@ -98,11 +99,12 @@ def apply_surface_metrics(rgb_full: np.ndarray, feet: list, union_mask: np.ndarr
         Y = min(height, int(box[3]))
         if X <= x or Y <= y:
             continue
-        crop = rgb_full[y:Y, x:X]
-        sub_mask = union_mask[y:Y, x:X] if union_mask is not None else None
         if "surfaces" in f:
             scores = f["surfaces"][int(f.get("wear") == "丝袜")]
         else:
+            # Only legacy rows without stored measurements need pixels.
+            crop = rgb_full[y:Y, x:X] if is_array else np.asarray(rgb_full.crop((x,y,X,Y)))
+            sub_mask = union_mask[y:Y, x:X] if union_mask is not None else None
             scores = compute_lab_surface_scores(crop, sub_mask, f.get("wear", ""))
         if not scores:
             continue

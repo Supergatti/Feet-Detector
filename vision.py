@@ -192,6 +192,8 @@ def sharpness(crop,mask):
 class Analyzer:
     checkpoint = staticmethod(lambda: None)
     def __init__(self, warm_pose=True):
+        self.timings = {}
+        self.enrich = False
         if warm_pose:
             _ = self.pose
 
@@ -261,8 +263,9 @@ class Analyzer:
         loaded = time.monotonic()
         self.timings['load'] = round((loaded-started)*1000)
         started = loaded
-        result = segment_feet(segmenter, im, found, output, self.checkpoint)
+        result = segment_feet(segmenter, im, found, output, self.checkpoint, self.timings)
         self.timings = dict(getattr(self,'timings',{}),segment=round((time.monotonic()-started)*1000))
+        classify_started=time.monotonic()
         for foot in found:
             self.checkpoint()
             foot.update(self.classify(im, foot['box']))
@@ -273,4 +276,8 @@ class Analyzer:
                 foot.update(parts=[],view='不确定')
             if foot['sharp'] is None or (foot['uncertain'] and foot['source']=='DETR'):
                 foot['wear']='不确定'
+        if self.enrich:
+            from studio_scoring import apply_surface_metrics
+            result.update(apply_surface_metrics(im, found, None))
+        self.timings['classify'] = round((time.monotonic()-classify_started)*1000)
         return result
