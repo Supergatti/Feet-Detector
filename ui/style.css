@@ -147,3 +147,51 @@ footer{flex-wrap:wrap}
 @media(max-width:1200px){header{gap:9px}.brand{min-width:unset}.search{min-width:50px}.path{max-width:20vw}}
 @media(max-width:920px){.brand small{display:none}.path b{display:none}.path{min-width:unset}}
 @media(max-width:540px){header{gap:4px}.search{width:auto;min-width:24px;padding:7px}.search svg{display:none}#networkBtn{font-size:12px}.path{padding:7px}.brand svg{width:27px;height:27px}}
+
+/* Side workbench — reserve the gallery viewport for the photos. */
+.pane-switches {display:flex;align-items:center;gap:3px;flex:none}
+.fine-desk {display:grid;gap:9px;margin:0 0 14px;font-size:13px;color:inherit}
+.fine-title {display:flex;gap:6px;align-items:center;justify-content:space-between;font-size:14px}
+.fine-title span,.fine-desk small,.secondary-label {font-size:11px;opacity:.75;line-height:1.6}
+.fine-desk button {display:flex;align-items:center;justify-content:center;padding:9px 4px;border:1px solid var(--desk-line);background:transparent;color:inherit;border-radius:7px;font:inherit;cursor:pointer}
+.fine-desk button:disabled {opacity:.43;cursor:default}
+.fine-desk button:enabled:hover {filter:brightness(1.1);border-color:var(--desk-accent)}
+.fine-desk #finePage {background:var(--desk-accent);color:var(--desk-ink);font-weight:650;border:0;min-height:40px}
+.fine-pair {display:grid;grid-template-columns:1fr 1.25fr;gap:7px;font-size:12px}
+.secondary-label {flex:0 0 100%;font-weight:600}
+#idleControls,#busyControls,.jobs .job-buttons {flex-wrap:wrap;margin:0;width:100%;max-width:100%;gap:6px}
+#busyControls button,.jobs #busyButtons button {flex:1;justify-content:center}
+#taskStrip,#jobBar,#right .jobs {display:flex;flex-direction:column;align-items:stretch;gap:10px;margin:0 0 16px;padding:12px}
+#jobBar .task-status,#taskStrip .desk-status {flex:0 0 auto;flex-wrap:wrap;overflow-wrap:anywhere}
+#jobBar .task-controls,#taskStrip .desk-controls {display:flex;flex-wrap:wrap}
+#jobBar [hidden],#taskStrip [hidden],#right [hidden] {display:none!important}
+#inferenceTimes,#timingText {font-size:11px;line-height:1.55;white-space:normal;overflow-wrap:anywhere}
+#leftPane .stage-toolbar,#leftSide .plate-head,#left .toolbar {display:flex;flex-direction:column;align-items:stretch;gap:10px;padding:0 0 12px}
+#leftPane .toolbar-left,#leftPane .toolbar-right,#leftSide .view-tools {display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:7px}
+#leftPane .toolbar-select,#leftSide .bare-select,#left select {min-width:0;max-width:100%}
+#leftPane .toolbar-select,#leftSide .view-tools select {width:100%}
+#leftPane .stage-footer,#leftSide .pager,#left footer {display:flex;flex-direction:column;align-items:stretch;gap:9px;padding:12px 0;margin:0 0 15px;border-block:1px solid var(--desk-line);height:auto;min-height:0}
+#leftPane .pager-controls,#leftSide .pager-right,#left .pager,#leftSide .pager-left,#leftPane .footer-left {display:flex;flex-wrap:wrap;gap:5px;justify-content:space-between;align-items:center}
+#leftPane .pager-btn,#left .pager button {font-size:12px;padding:6px}
+#leftPane .pager-jump,#left .pager label {font-size:11px;gap:3px}
+#leftPane .toolbar-left h1,#leftSide .plate-head h1,#left .toolbar h1 {font-size:18px;margin:0}
+#scroll,#scrollViewport {padding-top:14px}
+.quick-frame {position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
+.card:has(.quick-frame) img,.plate:has(.quick-frame) img {object-fit:contain;transform:none!important}
+.card:has(.quick-frame) .card-top,.plate:has(.quick-frame) .plate-tags {z-index:2}
+:root{--desk-line:var(--edge);--desk-accent:var(--pink);--desk-ink:#26111b}
+#left .pager label{order:3;flex-basis:100%;justify-content:center}
+#left .toolbar #size{width:100%;margin:0}
+#right .jobs #run{white-space:normal;display:block}
+#right .statusLine{padding:0 0 10px;flex-wrap:wrap}
+#right .job-buttons{display:flex}
+#rightDetail{overflow-wrap:anywhere}
+#grid .quick-frame{bottom:38px}
+
+.quick-summary{display:grid;gap:8px;font-size:12px;line-height:1.55;padding:14px 0}
+.quick-summary small{opacity:.72;font-size:12px}
+
+#busyControls,#busyButtons{position:relative;z-index:1}
+#rightPane .task-progress-track,#rightSide .desk-progress{height:3px}
+#leftPane .toolbar-left,#leftSide .title-block{overflow-wrap:anywhere}
+#right .fine-pair button,#rightPane .fine-pair button,#rightSide .fine-pair button{white-space:normal}

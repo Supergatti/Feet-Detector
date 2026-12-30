@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Feet Detector · Atelier 美学图库工作台</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/studio/styles.css?v=2">
-  <script defer src="/shared/live.js?v=4"></script>
-  <script defer src="/studio/app.js?v=4"></script>
+  <link rel="stylesheet" href="/studio/styles.css?v=51">
+<script defer src="/shared/live.js?v=51"></script>
+<script defer src="/studio/app.js?v=51"></script>
 </head>
 <body>
   <!-- Top Studio Header -->
@@ -65,12 +65,75 @@
         </div>
       </div>
     </div>
-  </header>
+  <div class="pane-switches"><button class="icon-btn" id="toggleLeft" title="收起/展开左侧筛选栏">
+            <span data-icon="panelLeft"></span>
+          </button><button class="icon-btn" id="toggleRight" title="收起/展开右侧详情检视器">
+            <span data-icon="panelRight"></span>
+          </button></div></header>
 
   <!-- Main 3-Pane Atelier Workspace -->
   <div class="workspace">
     <!-- Left Curation & Filter Sidebar -->
-    <aside class="sidebar-left" id="leftPane">
+    <aside class="sidebar-left" id="leftPane"><div class="stage-toolbar">
+        <div class="toolbar-left">
+          
+          <h1 id="viewHeading">全部图片</h1>
+          <span class="count-pill" id="matchCount">0 张</span>
+          <span class="import-meta" id="importMeta"></span>
+        </div>
+
+        <div class="toolbar-right">
+          <select id="sortSelect" class="toolbar-select" aria-label="排序方式">
+            <option value="name">文件名 A → Z</option>
+            <option value="desc">文件名 Z → A</option>
+            <option value="percent">脚部画面占比 ↓</option>
+            <option value="pixels">脚部总像素数 ↓</option>
+            <option value="sharp">对焦清晰度 ↓</option>
+            <option value="beauty">综合美学质感分 ↓</option>
+            <option value="white">肤色白皙度 ↓</option>
+            <option value="rosy">血色红润度 ↓</option>
+            <option value="gloss">表面光泽度 ↓</option>
+            <option value="rating">手动星级 ↓</option>
+            <option value="bytes">文件大小 ↓</option>
+            <option value="random">随机漫游浏览</option>
+          </select>
+
+          <div class="zoom-slider-wrap" title="调整缩略图卡片尺寸">
+            <span data-icon="gridSize"></span>
+            <input type="range" id="cardSize" min="150" max="420" value="230">
+          </div>
+
+          <div class="segmented-toggle" role="group" aria-label="布局切换">
+            <button id="gridModeBtn" title="等比例整齐网格"><span data-icon="grid"></span></button>
+            <button id="flowModeBtn" class="active" title="原生画幅瀑布流"><span data-icon="masonry"></span></button>
+          </div>
+
+          
+        </div>
+      </div>
+
+      <footer class="stage-footer">
+        <div class="footer-left">
+          <span id="pageSummary">0 张</span>
+          <select id="pageSizeSelect" class="mini-select" title="每页显示张数">
+            <option value="12">12 张 / 页</option>
+            <option value="24" selected>24 张 / 页</option>
+            <option value="48">48 张 / 页</option>
+            <option value="96">96 张 / 页</option>
+          </select>
+        </div>
+
+        <div class="pager-controls">
+          <button class="pager-btn" id="prevPageBtn">‹ 上一页</button>
+          <label class="pager-jump">
+            <span>第</span>
+            <input type="number" id="pageInput" min="1" value="1" aria-label="页码">
+            <span>/ <b id="totalPages">1</b> 页</span>
+          </label>
+          <button class="pager-btn" id="nextPageBtn">下一页 ›</button>
+        </div>
+      </footer>
+    
       <div class="sidebar-group">
         <div class="group-caption">图库视图</div>
         <nav id="navViews" class="nav-list"></nav>
@@ -145,63 +208,41 @@
     <!-- Center Gallery Stage -->
     <main class="stage-center" id="centerPane">
       <!-- Toolbar -->
-      <div class="stage-toolbar">
-        <div class="toolbar-left">
-          <button class="icon-btn" id="toggleLeft" title="收起/展开左侧筛选栏">
-            <span data-icon="panelLeft"></span>
-          </button>
-          <h1 id="viewHeading">全部图片</h1>
-          <span class="count-pill" id="matchCount">0 张</span>
-          <span class="import-meta" id="importMeta"></span>
-        </div>
-
-        <div class="toolbar-right">
-          <select id="sortSelect" class="toolbar-select" aria-label="排序方式">
-            <option value="name">文件名 A → Z</option>
-            <option value="desc">文件名 Z → A</option>
-            <option value="percent">脚部画面占比 ↓</option>
-            <option value="pixels">脚部总像素数 ↓</option>
-            <option value="sharp">对焦清晰度 ↓</option>
-            <option value="beauty">综合美学质感分 ↓</option>
-            <option value="white">肤色白皙度 ↓</option>
-            <option value="rosy">血色红润度 ↓</option>
-            <option value="gloss">表面光泽度 ↓</option>
-            <option value="rating">手动星级 ↓</option>
-            <option value="bytes">文件大小 ↓</option>
-            <option value="random">随机漫游浏览</option>
-          </select>
-
-          <div class="zoom-slider-wrap" title="调整缩略图卡片尺寸">
-            <span data-icon="gridSize"></span>
-            <input type="range" id="cardSize" min="150" max="420" value="230">
-          </div>
-
-          <div class="segmented-toggle" role="group" aria-label="布局切换">
-            <button id="gridModeBtn" title="等比例整齐网格"><span data-icon="grid"></span></button>
-            <button id="flowModeBtn" class="active" title="原生画幅瀑布流"><span data-icon="masonry"></span></button>
-          </div>
-
-          <button class="icon-btn" id="toggleRight" title="收起/展开右侧详情检视器">
-            <span data-icon="panelRight"></span>
-          </button>
+      <!-- Virtualized Photo Grid / Masonry -->
+      <div class="gallery-viewport" id="scrollViewport">
+        <div class="gallery-canvas" id="galleryGrid"></div>
+        <div class="empty-state" id="emptyState" hidden>
+          <div class="empty-icon"><span data-icon="image"></span></div>
+          <p id="emptyTitle">没有匹配当前筛选条件的图片</p>
+          <small>尝试放宽左侧的筛选条件，或点击「重置全部」恢复默认视图</small>
         </div>
       </div>
 
-      <!-- AI Detection Task Capsule -->
+      <!-- Pagination Footer -->
+      </main>
+
+    <!-- Right Inspector Sidebar -->
+    <aside class="sidebar-right" id="rightPane"><section class="fine-desk" aria-label="精细识别与分割">
+  <div class="fine-title"><strong>精细识别与分割</strong><span id="fineCount"></span></div>
+  <button type="button" id="finePage">精细识别并分割本页</button>
+  <div class="fine-pair"><button id="fineOne">仅当前图片</button><button id="fineAll" title="包含当前目录下所有未精检图片，包含隐藏图片">精检并分割全库</button></div>
+  <small>粗检未发现的图片也会复查，跳过已有精检结果。</small>
+</section>
+<!-- AI Detection Task Capsule -->
       <div class="task-capsule" id="jobBar">
         <div class="task-status">
           <span class="status-orb" id="jobOrb"></span>
           <span id="jobStatusText">正在同步图库状态…</span>
         </div>
         <small id="inferenceTimes" style="font-size:11px;color:#b5b6c2" hidden></small>
-        <div class="task-controls" id="idleControls">
+        <div class="task-controls" id="idleControls"><small class="secondary-label">评价与蒙版维护</small>
           <select id="taskScopeSelect" class="scope-select" title="任务处理范围" aria-label="任务范围">
             <option value="page">本页</option>
             <option value="all">全库</option>
           </select>
-          <span id="autoPage">本页自动检测与分割</span>
+          <span id="autoPage">本页自动粗检</span>
           <button class="btn-secondary" id="resegmentBtn" title="仅重新分割已有检测框的图片，保留分类和手动评分">仅重新分割</button>
-          <button class="btn-secondary" id="evaluateBtn" title="评价：对已分割的图片用 GPU 上的 CLIP 做穿着/视角/部位分类，并计算 CIE-Lab 美学打分">
+          <button class="btn-secondary" id="evaluateBtn" title="评价：对已分割的图片用 CLIP 做穿着/视角/部位分类，并计算 CIE-Lab 美学打分">
             <span id="evaluateLabel">评价</span>
           </button>
         </div>
@@ -216,42 +257,7 @@
 
       <div class="warn-banner" id="warnBanner" hidden></div>
 
-      <!-- Virtualized Photo Grid / Masonry -->
-      <div class="gallery-viewport" id="scrollViewport">
-        <div class="gallery-canvas" id="galleryGrid"></div>
-        <div class="empty-state" id="emptyState" hidden>
-          <div class="empty-icon"><span data-icon="image"></span></div>
-          <p id="emptyTitle">没有匹配当前筛选条件的图片</p>
-          <small>尝试放宽左侧的筛选条件，或点击「重置全部」恢复默认视图</small>
-        </div>
-      </div>
-
-      <!-- Pagination Footer -->
-      <footer class="stage-footer">
-        <div class="footer-left">
-          <span id="pageSummary">0 张</span>
-          <select id="pageSizeSelect" class="mini-select" title="每页显示张数">
-            <option value="12">12 张 / 页</option>
-            <option value="24" selected>24 张 / 页</option>
-            <option value="48">48 张 / 页</option>
-            <option value="96">96 张 / 页</option>
-          </select>
-        </div>
-
-        <div class="pager-controls">
-          <button class="pager-btn" id="prevPageBtn">‹ 上一页</button>
-          <label class="pager-jump">
-            <span>第</span>
-            <input type="number" id="pageInput" min="1" value="1" aria-label="页码">
-            <span>/ <b id="totalPages">1</b> 页</span>
-          </label>
-          <button class="pager-btn" id="nextPageBtn">下一页 ›</button>
-        </div>
-      </footer>
-    </main>
-
-    <!-- Right Inspector Sidebar -->
-    <aside class="sidebar-right" id="rightPane"></aside>
+      <div id="inspector"></div></aside>
   </div>
 
   <!-- Fullscreen Darkroom Lightbox Viewer -->
@@ -307,7 +313,7 @@
         <div><kbd>F</kbd> / <kbd>Esc</kbd><span>切换全屏模式 / 退出检视</span></div>
       </div>
       <div class="guide-notes">
-        <p>打开图库或翻页后，本页未处理的图片会自动完成定位和分割。选择「评价」再进行穿着、视角、部位分类和美学评分。仅重新分割会保留分类和手动评分。</p>
+        <p>打开图库或翻页后，本页未处理的图片会自动粗检并画框。选择「评价」再进行穿着、视角、部位分类和美学评分。仅重新分割会保留分类和手动评分。</p>
         <p><strong>按需范围：</strong>顶部范围可选「本页」或「全部待处理」。「检测」只处理还没有分割结果的图片，不会覆盖已有评价；「评价」只处理已分割但还没评价、或旧版分析中缺少美学分的带脚部图片。右上角「重新检测全部图片」会重置所有评价结果，请谨慎使用。</p>
         <p><strong>隐私与原图安全：</strong>100% 本地离线运算，不上传任何云端接口；收藏、星级、隐藏与导出均对原图只读无损。</p>
       </div>
@@ -352,7 +358,7 @@
           <option value="cpu">CPU 模式 · 零显存占用</option>
         </select>
       </label>
-      <p class="modal-desc" style="margin-top:10px">4GB 显卡会自动启用分块 SlimSAM。评价阶段会卸载姿态/分割模型，改用 GPU 上的完整精度 CLIP 分类；两阶段轮换使用显存。TensorRT 首次编译很慢，CUDA 已足够快。</p>
+      <p class="modal-desc" style="margin-top:10px">检测与分割模型在首次使用后常驻。评价默认使用 CPU 量化版 CLIP，避免反复加载检测模型。</p>
       <div class="provider-table" id="providerList"></div>
       <div class="modal-actions">
         <button class="btn-primary full-width" id="applyEngineBtn">应用并预热模型</button>

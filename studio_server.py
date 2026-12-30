@@ -39,11 +39,8 @@ from flask import abort, jsonify, request, send_from_directory
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE / "local_lib"))
-# Atelier's evaluation stage prefers full-precision CLIP on CUDA.  Set the
-# default before any vision.Classifier is constructed; an explicit
-# FEET_CLIP_BACKEND=cpu in the environment still forces the old quantized CPU
-# path.  The classic 5876 server (app.py) keeps its original CPU CLIP default.
-os.environ.setdefault("FEET_CLIP_BACKEND", "gpu")
+# Keep the detection sessions resident on small GPUs. A GPU CLIP override is opt-in.
+os.environ.setdefault("FEET_CLIP_BACKEND", "cpu")
 
 import app as core  # noqa: E402
 import networking  # noqa: E402
@@ -134,9 +131,11 @@ def studio_gallery():
         evaluated_by_work = item.pop('_evaluated')
         manual_json = item.pop('_manual')
         stage = item.pop('_stage')
-        item['stage'] = stage or ('evaluated' if item.get('status') != '待分析' else 'idle')
+        item['stage'] = ('quick' if item.get('quick') else stage or ('evaluated' if item.get('status') != '待分析' else 'idle'))
 
-        if bridge:
+        if item.get('fine_only') and not stage:
+            item['stage']='detected'
+        if bridge and not item.get("quick"):
             norm_p = os.path.normcase(os.path.abspath(item["path"]))
             vlm_info = bridge.get(norm_p)
             if vlm_info:
@@ -161,7 +160,9 @@ def studio_gallery():
 
         stage = item["stage"]
         feet = item.get("feet") or []
-        if stage == "idle":
+        if stage == "quick":
+            item.update(needs_detect=False,needs_eval=False,stage_label="已粗检")
+        elif stage == "idle":
             item["needs_detect"] = True
             item["needs_eval"] = False
             item["stage_label"] = "待检测"
@@ -344,14 +345,14 @@ def main() -> None:
 
     server = create_server(core.app, host="127.0.0.1", port=STUDIO_PORT, threads=8)
     core.start()
+    # Preload the fast box detector only by default.
+    if os.getenv("FEET_PRELOAD", "1") != "0":
+        core.warm_async()
     threading.Thread(
         target=networking.serve_lan,
         args=(core.app, STUDIO_LAN_PORT),
         daemon=True,
     ).start()
-    # No background preload here: stage 1 (pose + SlimSAM) and stage 2 (CLIP)
-    # deliberately take turns using the 4GB GPU, so each stage loads its own
-    # models when its task starts and releases the previous stage's models.
 
     print(f"Feet Detector · Atelier Studio 已启动: {url}", flush=True)
     if "--quiet" not in sys.argv:

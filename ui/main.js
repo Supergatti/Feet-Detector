@@ -31,7 +31,7 @@ const navs=[
 ];
 const groups={status:['识别结果','已检出','待确认','未检出','待分析'],wear:['穿着状态','裸足','露脚鞋','丝袜','袜子','其他鞋','不确定'],parts:['可见部位','脚趾','脚背','脚底','后脚跟','足弓'],view:['观察方向','脚背','脚底','侧面','后跟']};
 function toast(text){$('toast').textContent=text;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,2300)}
-const galleryIndex=incrementalGallery([...navs.map(n=>n[2]),i=>i.status==='待分析',i=>i.feet.length]);
+const galleryIndex=incrementalGallery([...navs.map(n=>n[2]),i=>i.status==='待分析',i=>!i.quick&&i.feet.length]);
 function nav(){
  $('nav').innerHTML=navs.map(([name,k,fn],j)=>'<button data-n="'+j+'" class="'+(j===view?'active':'')+'">'+icon(k)+name+'<span>'+galleryIndex.counts[j]+'</span></button>').join('');
  $('heading').textContent=navs[view][0];
@@ -81,12 +81,11 @@ function displayPage(top=false,changes=null){
  $('pages').textContent=pages;
  $('pageNumber').max=pages;
  if(document.activeElement!==$('pageNumber'))$('pageNumber').value=page;
- $('autoPage').textContent='本页自动检测与分割 · '+pageItems.filter(i=>i.status!=='待分析').length+'/'+pageItems.length;
+ $('autoPage').textContent='本页自动粗检 · '+pageItems.filter(i=>i.status!=='待分析').length+'/'+pageItems.length;
  live.schedule();
- $('detectAll').disabled=(!items.length&&!currentImport.running)||job.running;
  $('empty').hidden=!!shown.length;
  if(top)$('scroll').scrollTop=0;
- $('segPage').disabled=job.running||!pageItems.some(i=>i.feet.length);
+ $('segPage').disabled=job.running||!pageItems.some(i=>!i.quick&&i.feet.length);
  const prev=current?.id, previousMask=current?.mask_version;
  current=pageItems.find(i=>i.id===prev)??pageItems[0];
  if(!current&&!$('viewer').hidden)closeViewer();
@@ -134,8 +133,8 @@ function paint(force=false){
    if(el){nodes.delete(i.id);return}
    el=document.createElement('div');el.dataset.id=i.id;el.className='card'+(i===current?' selected':'');
    el.style.cssText='left:'+x+'px;top:'+y+'px;width:'+w+'px;height:'+h+'px';
-   let label=i.status==='已检出'?pct(i.percent):i.status;
-   el.innerHTML='<img draggable="false" alt="'+esc(i.name)+'" src="'+asset(i,'thumb')+'">'+(i.feet.length?'<span class="badge">'+i.feet[0].wear+'</span>':'')+
+   let label=i.quick?'粗检 · '+i.status:i.status==='已检出'?pct(i.percent):i.status;
+   el.innerHTML='<img draggable="false" alt="'+esc(i.name)+'" src="'+asset(i,'thumb')+'">'+quickFrame(i)+(!i.quick&&i.feet.length?'<span class="badge">'+i.feet[0].wear+'</span>':'')+
     '<button title="收藏" class="'+(i.fav?'liked':'')+'">'+icon('heart')+'</button><div class="label"><span>'+esc(i.name)+'</span><b class="'+(i.feet.length?'found':'')+'">'+label+'</b></div>';
    el.onclick=()=>select(i);el.ondblclick=()=>{select(i);openViewer()};
    el.querySelector('button').onclick=e=>{e.stopPropagation();update(i,{fav:1-i.fav})};
@@ -168,21 +167,22 @@ async function update(i,fields){
 function row(a,b){return '<div class="data"><span>'+esc(a)+'</span><b>'+esc(b)+'</b></div>'}
 function details(){
  renderedDetail=JSON.stringify(current);
- const i=current,p=$('right');
+ const i=current,p=$('rightDetail');
+ updateFine(pageItems,current,$('root').textContent);
  if(!i){p.innerHTML='<h2>图片详情</h2><h3>请选择图片</h3>';return}
  p.innerHTML='<div class="line"><h2>'+esc(i.name)+'</h2><button id="fav" class="'+(i.fav?'liked':'')+'">'+icon('heart')+'</button></div>'+
  '<div class="stars">'+[1,2,3,4,5].map(n=>'<button data-star="'+n+'" class="'+(i.rating>=n?'on':'')+'">★</button>').join('')+'<span>'+i.status+'</span></div>'+
  '<div class="preview" id="preview"><img src="'+asset(i,'thumb')+'">'+overlay(i,'box')+'</div>'+
- (i.feet.length?'<div class="block"><div class="line"><strong>脚部占比</strong><span class="total">'+pct(i.percent)+'</span></div>'+row('分割并集',i.pixels?num(i.pixels)+' px':'分割失败')+
+ (i.quick?quickSummary(i):i.feet.length?'<div class="block"><div class="line"><strong>脚部占比</strong><span class="total">'+pct(i.percent)+'</span></div>'+row('分割并集',i.pixels?num(i.pixels)+' px':'分割失败')+
  '<div class="line actions"><button id="boxes">查看检测框</button><button id="masks" '+(!i.pixels?'disabled':'')+'>查看分割</button></div><button class="locate" id="segOne">仅重新分割</button></div>':'')+
- i.feet.map((f,j)=>'<div class="foot"><div class="line"><b>区域 '+(j+1)+' · '+f.wear+'</b><small>'+(f.uncertain?'待确认':f.source)+'</small></div><div class="chips">'+f.parts.map(v=>'<span class="tag">'+v+'</span>').join('')+'</div>'+
+ (i.quick?[]:i.feet).map((f,j)=>'<div class="foot"><div class="line"><b>区域 '+(j+1)+' · '+f.wear+'</b><small>'+(f.uncertain?'待确认':f.source)+'</small></div><div class="chips">'+f.parts.map(v=>'<span class="tag">'+v+'</span>').join('')+'</div>'+
  row('观察方向',f.view)+row('方向角',f.angle==null?'—':f.angle+'°')+row('区域像素',num(f.pixels))+row('分割质量',f.seg_quality==null?'—':f.seg_quality+' / 100'+(f.seg_quality<40?' · 不可靠':f.seg_quality<65?' · 待复核':'')+(f.seg_retried?' · 已重试':''))+row('局部清晰度',f.sharp==null?'—':f.sharp+' / 100')+row('焦点估计',f.sharp==null?'未知':f.sharp>=65?'较清晰':f.sharp>=45?'一般':'偏模糊')+
  row('检测框',(f.box[2]-f.box[0])+' × '+(f.box[3]-f.box[1]))+row('检测分值',f.score.toFixed(2))+(f.partial?row('边界','可能未完整入镜'):'')+'<button class="locate" data-zoom="'+j+'">'+icon('search')+'放大该区域</button></div>').join('')+
  '<div class="block"><strong>图片信息</strong>'+row('分辨率',i.w+' × '+i.h)+row('大小',(i.bytes/1048576).toFixed(2)+' MB')+Object.entries(i.exif).map(([a,b])=>row(a,b)).join('')+
  '<div class="line actions"><button id="copy">复制路径</button><button id="hide">'+(i.hidden?'恢复显示':'隐藏图片')+'</button></div></div>';
  on('preview',()=>openViewer());on('fav',()=>update(i,{fav:1-i.fav}));
  on('hide',()=>update(i,{hidden:1-i.hidden}));on('copy',async()=>{await navigator.clipboard.writeText(i.path);toast('已复制路径')});
- if(i.feet.length){on('segOne',()=>resegment('one',i.id));on('boxes',()=>openViewer('box'));on('masks',()=>openViewer('mask'))}
+ if(!i.quick&&i.feet.length){on('segOne',()=>resegment('one',i.id));on('boxes',()=>openViewer('box'));on('masks',()=>openViewer('mask'))}
  p.querySelectorAll('[data-zoom]').forEach(b=>b.onclick=()=>{
   const [x,y,X,Y]=i.feet[+b.dataset.zoom].box;openViewer();
   scale=Math.min(3,innerWidth*.76/(X-x),innerHeight*.68/(Y-y));

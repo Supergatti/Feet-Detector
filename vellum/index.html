@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vellum · 写真图录 — Feet Detector</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23b7442a'/%3E%3Cg fill='%23f7f0e3'%3E%3Cellipse cx='32' cy='42' rx='13' ry='15'/%3E%3Ccircle cx='19' cy='20' r='4'/%3E%3Ccircle cx='27' cy='15' r='4'/%3E%3Ccircle cx='36' cy='15' r='3.6'/%3E%3Ccircle cx='44' cy='19' r='3.2'/%3E%3Ccircle cx='49' cy='26' r='2.8'/%3E%3C/g%3E%3C/svg%3E">
+  <script>
+    try {
+      var saved = JSON.parse(localStorage.getItem('vellum-prefs-v1') || '{}');
+      if (saved && saved.theme === 'night') document.documentElement.dataset.theme = 'night';
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/vellum/style.css?v=51">
+  <script defer src="/shared/live.js?v=51"></script>
+  <script defer src="/vellum/app.js?v=51"></script>
+</head>
+<body>
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5"/><path d="M4 19v-5h5"/><path d="M6.3 8.5A7 7 0 0 1 19 10"/><path d="M17.7 15.5A7 7 0 0 1 5 14"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M4 9a12 12 0 0 1 16 0"/><path d="M7 12.5a7.5 7.5 0 0 1 10 0"/><path d="M10 16a3 3 0 0 1 4 0"/><circle cx="12" cy="19" r=".9" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.3 4.7 13.2C1.2 9.5 6.1 3.7 12 8.2c5.9-4.5 10.8 1.3 7.3 5Z"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5M11 8v6M8 11h6"/></symbol>
+    <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5M8 11h6"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.5 13.7 8.3 18.5 10 13.7 11.7 12 16.5 10.3 11.7 5.5 10 10.3 8.3Z"/><path d="M18.5 15.5 19.4 18 22 18.9 19.4 19.8 18.5 22.3 17.6 19.8 15 18.9 17.6 18Z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m8 11 4 4 4-4"/><path d="M5 20h14"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.2 2.4c-.9.5-1.5 1.1-1.5 2.1"/><circle cx="12" cy="17" r=".8" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/></symbol>
+    <symbol id="i-panel-left" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></symbol>
+    <symbol id="i-masonry" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="11" rx="1"/><rect x="14" y="3" width="7" height="6" rx="1"/><rect x="3" y="17" width="8" height="4" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.2A11.5 11.5 0 0 1 21 12a17 17 0 0 1-3.2 3.9M6.5 7.6A17 17 0 0 0 3 12a17 17 0 0 0 13.5 6.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  </svg>
+
+  <header id="topbar">
+    <div class="brand">
+      <span class="seal" aria-hidden="true">
+        <svg viewBox="0 0 64 64"><g fill="currentColor"><ellipse cx="32" cy="43" rx="13" ry="14"/><circle cx="19" cy="21" r="4"/><circle cx="27" cy="16" r="4"/><circle cx="36" cy="16" r="3.6"/><circle cx="44" cy="20" r="3.2"/><circle cx="50" cy="27" r="2.6"/></g></svg>
+      </span>
+      <div class="brand-copy">
+        <span class="brand-name">Vellum</span>
+        <span class="brand-sub">写真图录 · FEET DETECTOR</span>
+      </div>
+    </div>
+
+    <button class="shelf" id="folderBtn" title="切换馆藏目录">
+      <svg class="icon"><use href="#i-folder"></use></svg>
+      <span class="shelf-path" id="folderPath">正在翻阅馆藏…</span>
+      <em>换册</em>
+    </button>
+
+    <label class="lookup" for="query">
+      <svg class="icon"><use href="#i-search"></use></svg>
+      <input type="search" id="query" placeholder="检索题名、穿着、部位、视角…   /" autocomplete="off" aria-label="检索图录">
+    </label>
+
+    <div class="top-actions">
+      <button class="engine-chip" id="engineBtn" title="推理引擎"><i class="engine-dot"></i><span id="engineLabel">引擎</span></button>
+      <button class="icon-btn" id="rescanBtn" title="刷新索引（不启动 AI）"><svg class="icon"><use href="#i-refresh"></use></svg></button>
+      <button class="icon-btn" id="themeBtn" title="切换纸本 / 夜读"><svg class="icon"><use id="themeIcon" href="#i-moon"></use></svg></button>
+      <button class="icon-btn" id="networkBtn" title="局域网配对"><svg class="icon"><use href="#i-wifi"></use></svg></button>
+      <div class="anchor">
+        <button class="icon-btn" id="moreBtn" title="更多"><svg class="icon"><use href="#i-more"></use></svg></button>
+        <div class="menu" id="moreMenu" hidden>
+          <button id="csvBtn"><svg class="icon"><use href="#i-table"></use></svg><span>导出筛选结果为 CSV</span></button>
+          <button id="copyExportBtn"><svg class="icon"><use href="#i-download"></use></svg><span>复制筛选原图到文件夹…</span></button>
+          <span class="menu-rule"></span>
+          <button id="forceBtn"><svg class="icon"><use href="#i-sparkle"></use></svg><span>重新检测全部（重置评价）</span></button>
+          <button id="helpBtn"><svg class="icon"><use href="#i-help"></use></svg><span>快捷键与指标说明</span></button>
+        </div>
+      </div>
+    </div>
+  <div class="pane-switches"><button class="icon-btn" id="toggleLeft" title="收起/展开索引"><svg class="icon"><use href="#i-panel-left"></use></svg></button><button class="icon-btn" id="toggleRight" title="收起/展开档案"><svg class="icon"><use href="#i-panel-right"></use></svg></button></div></header>
+
+  <div class="shell" id="shell">
+    <aside class="side left-side" id="leftSide"><div class="plate-head">
+        <div class="title-block">
+          <span class="eyebrow" id="headingKicker">VOLUME I · ALL PLATES</span>
+          <h1 id="heading">全部图版</h1>
+          <div class="title-meta"><span id="matchCount">0 件</span><span class="dot-sep">·</span><span id="syncMeta">正在整理目录…</span></div>
+        </div>
+        <div class="view-tools">
+          <select id="sortSelect" class="bare-select" aria-label="排序方式">
+            <option value="name">题名 A → Z</option>
+            <option value="desc">题名 Z → A</option>
+            <option value="percent">画面占比 ↓</option>
+            <option value="pixels">脚部像素 ↓</option>
+            <option value="sharp">清晰度 ↓</option>
+            <option value="beauty">综合质感 ↓</option>
+            <option value="white">白皙度 ↓</option>
+            <option value="rosy">红润度 ↓</option>
+            <option value="gloss">光泽度 ↓</option>
+            <option value="rating">星级 ↓</option>
+            <option value="bytes">文件大小 ↓</option>
+            <option value="random">随机翻阅</option>
+          </select>
+          <label class="size-tool" title="缩略图大小">
+            <span class="size-rule"></span>
+            <input type="range" id="sizeRange" min="180" max="420" step="2" value="252">
+          </label>
+          <div class="layout-switch" role="group" aria-label="版式">
+            <button id="sheetBtn" title="图版网格"><svg class="icon"><use href="#i-grid"></use></svg></button>
+            <button id="salonBtn" title="沙龙瀑布流"><svg class="icon"><use href="#i-masonry"></use></svg></button>
+          </div>
+          
+          
+        </div>
+      </div>
+
+      <footer class="pager">
+        <div class="pager-left">
+          <span id="pageSummary">0 件</span>
+          <select id="pageSizeSelect" class="bare-select" title="每页件数">
+            <option value="12">12 件 / 页</option>
+            <option value="24" selected>24 件 / 页</option>
+            <option value="48">48 件 / 页</option>
+            <option value="96">96 件 / 页</option>
+          </select>
+        </div>
+        <div class="pager-right">
+          <button class="flip" id="prevPage" title="上一页"><svg class="icon"><use href="#i-chevron-left"></use></svg></button>
+          <label class="folio">第 <input type="number" id="pageInput" min="1" value="1" aria-label="页码"> / <span id="totalPages">1</span> 页</label>
+          <button class="flip" id="nextPage" title="下一页"><svg class="icon"><use href="#i-chevron-right"></use></svg></button>
+        </div>
+      </footer>
+    
+      <section class="side-block">
+        <div class="side-head"><span class="eyebrow">目录 · INDEX</span></div>
+        <nav class="index-list" id="navList" aria-label="图录视图"></nav>
+      </section>
+
+      <section class="side-block">
+        <div class="side-head"><span class="eyebrow">筛选 · TERMS</span><button class="quiet" id="resetFilters">重置</button></div>
+        <div id="filterList"></div>
+      </section>
+
+      <section class="side-block">
+        <div class="side-head"><span class="eyebrow">度量 · MEASURE</span></div>
+        <div class="slider-row">
+          <label for="areaRange">最小画面占比</label><output id="areaOut">0%</output>
+          <input type="range" id="areaRange" min="0" max="30" step="0.1" value="0">
+        </div>
+        <div class="slider-row">
+          <label for="focusRange">最低清晰度</label><output id="focusOut">0</output>
+          <input type="range" id="focusRange" min="0" max="100" step="1" value="0">
+        </div>
+        <div class="slider-row">
+          <label for="beautyRange">最低质感分</label><output id="beautyOut">不限</output>
+          <input type="range" id="beautyRange" min="0" max="9.5" step="0.5" value="0">
+        </div>
+        <div class="select-row">
+          <label for="starsSelect">星级</label>
+          <select id="starsSelect">
+            <option value="0">全部星级</option>
+            <option value="5">五星</option>
+            <option value="4">四星及以上</option>
+            <option value="3">三星及以上</option>
+            <option value="-1">未评分</option>
+          </select>
+        </div>
+        <div class="select-row">
+          <label for="folderSelect">分册</label>
+          <select id="folderSelect"><option value="">全部文件夹</option></select>
+        </div>
+      </section>
+
+      <footer class="side-foot">
+        <svg class="icon"><use href="#i-lock"></use></svg>
+        <span>本地离线 · 原图只读<br>你的图录，只属于这台机器。</span>
+      </footer>
+    </aside>
+
+    <main class="stage" id="stage">
+      <section class="gallery-wrap" id="galleryWrap">
+        <div class="gallery-view" id="galleryView">
+          <div class="gallery-canvas" id="galleryCanvas"></div>
+          <div class="empty" id="emptyState" hidden>
+            <span class="empty-mark">∅</span>
+            <p class="empty-title" id="emptyTitle">此页尚无入册之作</p>
+            <p class="empty-hint" id="emptyHint">放宽左侧筛选，或换一页翻阅。</p>
+          </div>
+        </div>
+      </section>
+
+      </main>
+
+    <aside class="side right-side" id="rightSide">
+      <section class="fine-desk" aria-label="精细识别与分割">
+  <div class="fine-title"><strong>精细识别与分割</strong><span id="fineCount"></span></div>
+  <button type="button" id="finePage">精细识别并分割本页</button>
+  <div class="fine-pair"><button id="fineOne">仅当前图片</button><button id="fineAll" title="包含当前目录下所有未精检图片，包含隐藏图片">精检并分割全库</button></div>
+  <small>粗检未发现的图片也会复查，跳过已有精检结果。</small>
+</section>
+<div class="desk" id="taskStrip">
+        <div class="desk-status">
+          <span class="orb" id="jobOrb"></span>
+          <div class="desk-copy">
+            <span class="eyebrow">工作台 · ATELIER DESK</span>
+            <span id="jobStatusText">正在同步图录状态…</span>
+          </div>
+          <small id="timingText" hidden></small>
+        </div>
+        <div class="desk-controls" id="idleControls"><small class="secondary-label">评价与蒙版维护</small>
+          <label class="field"><span>范围</span>
+            <select id="taskScope" class="bare-select">
+              <option value="page">本页</option>
+              <option value="all">全库</option>
+            </select>
+          </label>
+          <label class="auto-check" title="浏览图片时仅输出检测框"><input type="checkbox" id="autoToggle" checked><span>自动粗检</span></label>
+          
+          <button class="btn btn-outline" id="evalBtn" title="对已分割的图片做 CLIP 分类与美学评价"><span id="evalLabel">评价</span></button>
+          <button class="btn btn-quiet" id="resegmentBtn" title="仅重新分割已有检测框的图片，保留分类与手动评分"><svg class="icon"><use href="#i-layers"></use></svg><span>仅重分割</span></button>
+        </div>
+        <div class="desk-controls" id="busyControls" hidden>
+          <button class="btn btn-quiet" id="pauseBtn">暂停</button>
+          <button class="btn btn-danger" id="stopBtn">停止</button>
+        </div>
+        <div class="desk-progress" id="progressTrack" hidden><i id="progressFill"></i></div>
+      </div>
+      <div class="warn" id="warnBar" hidden></div>
+
+      <div id="inspector"></div>
+    </aside>
+  </div>
+
+  <div class="viewer" id="viewer" hidden>
+    <div class="viewer-stage" id="viewerStage">
+      <div class="viewer-canvas" id="viewerCanvas">
+        <img id="viewerImg" draggable="false" alt="">
+        <div id="viewerOverlay"></div>
+      </div>
+    </div>
+    <div class="viewer-top">
+      <div class="viewer-id"><span class="plate-no" id="lbPlate">PLATE 0000</span><strong id="lbTitle"></strong><span class="viewer-count" id="lbCounter"></span></div>
+      <div class="viewer-actions">
+        <div class="lb-stars" id="lbStars"></div>
+        <button class="viewer-btn" id="lbFav" title="珍藏 (空格)"><svg class="icon"><use href="#i-heart"></use></svg></button>
+        <button class="viewer-btn" id="lbClose" title="关闭 (Esc)"><svg class="icon"><use href="#i-close"></use></svg></button>
+      </div>
+    </div>
+    <button class="viewer-arrow prev" id="lbPrev" title="上一张 (←)"><svg class="icon"><use href="#i-chevron-left"></use></svg></button>
+    <button class="viewer-arrow next" id="lbNext" title="下一张 (→)"><svg class="icon"><use href="#i-chevron-right"></use></svg></button>
+    <div class="viewer-dock" id="viewerDock">
+      <button data-mode="none" class="active">原图</button>
+      <button data-mode="box">检测框</button>
+      <button data-mode="mask">蒙版</button>
+      <span class="dock-rule"></span>
+      <button id="zoomOut" title="缩小"><svg class="icon"><use href="#i-zoom-out"></use></svg></button>
+      <button id="zoomReadout" title="100% / 适应窗口" class="readout">100%</button>
+      <button id="zoomIn" title="放大"><svg class="icon"><use href="#i-zoom-in"></use></svg></button>
+      <button id="zoomFit" title="适应窗口"><svg class="icon"><use href="#i-fit"></use></svg></button>
+      <button id="fullscreenBtn" title="全屏 (F)"><svg class="icon"><use href="#i-maximize"></use></svg></button>
+    </div>
+  </div>
+
+  <dialog class="paper-dialog" id="guideDialog">
+    <div class="dialog-head"><h2>翻阅与测量说明</h2><button class="icon-btn" data-close="guideDialog" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+    <div class="dialog-body guide-body">
+      <div class="key-list">
+        <div><kbd>双击</kbd><span>进入暗房检视</span></div>
+        <div><kbd>←</kbd><kbd>→</kbd><span>跨页翻阅</span></div>
+        <div><kbd>Space</kbd><span>珍藏 / 取消</span></div>
+        <div><kbd>0</kbd>–<kbd>5</kbd><span>星级（0 清除）</span></div>
+        <div><kbd>B</kbd> / <kbd>M</kbd><span>检测框 / 蒙版</span></div>
+        <div><kbd>F</kbd> / <kbd>Esc</kbd><span>全屏 / 退出</span></div>
+        <div><kbd>/</kbd><span>聚焦检索</span></div>
+      </div>
+      <p><strong>精细识别与分割</strong> 使用原图重新定位并生成蒙版。可选择当前图片、本页或全库，已完成的项目会跳过。</p>
+      <p><strong>自动粗检</strong> 浏览时只在缩略图上定位候选区域。虚线表示置信度较低。翻页时会替换尚未处理的候选队列。</p>
+      <p><strong>仅重分割：</strong>保留已有检测框、分类和手动评分，只重新生成蒙版、像素与清晰度。</p>
+      <p><strong>分寸：</strong>所有分数是本地图像的启发式指标，不是审美真值；可在右侧「档案」里逐张微调，或恢复自动分。</p>
+    </div>
+  </dialog>
+
+  <dialog class="paper-dialog" id="lanDialog">
+    <div class="dialog-head"><h2>局域网 · 共读</h2><button class="icon-btn" data-close="lanDialog" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+    <div class="dialog-body">
+      <p class="dialog-note">同一局域网里的另一台电脑 / 平板可以打开下面这个 HTTPS 地址。请先核对证书 SHA-256 指纹。</p>
+      <div class="code-row"><code id="lanUrl">正在获取…</code><button class="btn btn-outline tiny" id="copyUrl">复制</button></div>
+      <p class="dialog-note">本次运行的一次性配对码（重启后更换）：</p>
+      <div class="code-row"><code id="lanCode" class="code-accent">—</code><button class="btn btn-outline tiny" id="copyCode">复制</button></div>
+      <p class="dialog-note">证书指纹</p>
+      <code class="fingerprint" id="lanFp">—</code>
+    </div>
+  </dialog>
+
+  <dialog class="paper-dialog" id="engineDialog">
+    <div class="dialog-head"><h2>推理工坊 · 引擎</h2><button class="icon-btn" data-close="engineDialog" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+    <div class="dialog-body">
+      <p class="dialog-note" id="engineStatus"></p>
+      <label class="field line-field"><span>推理后端</span>
+        <select id="engineMode" class="bare-select">
+          <option value="cuda">NVIDIA CUDA · 推荐</option>
+          <option value="trt">TensorRT FP16 · 首次编译较慢</option>
+          <option value="cpu">CPU · 零显存占用</option>
+        </select>
+      </label>
+      <p class="dialog-note">检测与分割模型在首次使用后常驻。评价默认使用 CPU 量化版 CLIP，避免反复加载检测模型。</p>
+      <div class="provider-list" id="providerList"></div>
+      <button class="btn btn-accent wide" id="engineApply">应用并预热</button>
+    </div>
+  </dialog>
+
+  <dialog class="paper-dialog" id="dirsDialog">
+    <div class="dialog-head"><h2>主人开放的馆藏</h2><button class="icon-btn" data-close="dirsDialog" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+    <div class="dialog-body">
+      <p class="dialog-note">要换到新的文件夹，需要先在主机上选择一次目录。</p>
+      <div class="dir-list" id="dirList"></div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+</body>
+</html>

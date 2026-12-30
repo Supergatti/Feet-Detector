@@ -13,7 +13,10 @@ function livePage(getPage) {
       queued=false;
       if (job.phase==='已停止') stopped=true;
     }
-    const blocked=stopped || !root || document.hidden || sending || (job.running && !ours);
+    // Startup model prewarming owns the GPU; wait for it instead of letting
+    // auto detection start a lazy load of the same models on the first photo.
+    const engineWarming=typeof serverEngine==='object' && !!serverEngine.warming;
+    const blocked=stopped || !root || document.hidden || sending || engineWarming || (job.running && !ours);
     if(timer && scheduled===signature && !blocked)return;
     clearTimeout(timer);
     timer=null;
@@ -44,7 +47,7 @@ function livePage(getPage) {
   }
   function stop(){ clearTimeout(timer); timer=null; stopped=true; }
   document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(timer);timer=null;}});
-  return {schedule,stop};
+  return {schedule,stop,resume(){stopped=false;submitted='';schedule()}};
 }
 
 // Stream only revision notifications. Coalesce bursts while a delta request is in flight.
@@ -58,7 +61,7 @@ window.addEventListener('pagehide',disconnectStream);
 function nextRefresh(refresh) {
   if (!job.running || document.hidden) {
     disconnectStream();
-    return setTimeout(refresh,document.hidden?6000:currentImport.running?550:serverEngine.warming?1400:5000);
+    return setTimeout(refresh,document.hidden?6000:serverEngine.warming?350:currentImport.running?550:5000);
   }
   if (!window.EventSource || Date.now()<retryStreamAt) return setTimeout(refresh,600);
   if (!resultStream) {
@@ -144,4 +147,51 @@ function incrementalGallery(tests) {
     return true;
   }
   return {counts,index,sort,patch};
+}
+
+
+function quickFrame(item) {
+  if (!item.quick || !item.feet.length || !item.w || !item.h) return '';
+  const rects=item.feet.map(f=>{
+    const [x,y,X,Y]=f.box.map(Number);
+    return '<rect x="'+x+'" y="'+y+'" width="'+(X-x)+'" height="'+(Y-y)+'" fill="none" stroke="'+
+      (f.uncertain?'#ffcb71':'#69eac5')+'" '+(f.uncertain?'stroke-dasharray="6 4"':'')+
+      ' stroke-width="2" vector-effect="non-scaling-stroke"/>';
+  }).join('');
+  return '<div class="quick-frame" aria-hidden="true"><svg style="display:block;width:100%;height:100%" viewBox="0 0 '+
+    Number(item.w)+' '+Number(item.h)+'" preserveAspectRatio="xMidYMid meet">'+rects+'</svg></div>';
+}
+
+function quickSummary(item) {
+  const boxes=item.feet||[];
+  const title=boxes.length?'粗检 · '+boxes.length+' 个候选框':'粗检 · 未发现';
+  return '<div class="quick-summary"><strong>'+title+'</strong>'+
+    boxes.map((f,n)=>'<div>区域 '+(n+1)+' · '+(f.uncertain?'待确认':'已检出')+' · '+Math.round(f.score*100)+'% · '+
+      (f.box[2]-f.box[0])+' × '+(f.box[3]-f.box[1])+'</div>').join('')+
+    '<small>'+(boxes.length?'虚线为低置信度候选。精检后可查看蒙版和清晰度。':'局部或远处目标可能漏检，可使用精检复查。')+'</small></div>';
+}
+
+let fineSubmitting=false;
+function updateFine(items,current,root) {
+  const pending=i=>i && (i.quick||i.status==='待分析');
+  const count=items.filter(pending).length;
+  const blocked=fineSubmitting || !root || serverEngine.warming || (job.running && job.stage!=='quick');
+  $('fineCount').textContent='本页待处理 '+count;
+  async function submit(scope){
+    if (fineSubmitting) return;
+    if(scope==='all'&&!confirm('精检并分割整个目录内所有尚未精检的图片，包括隐藏图片。作业可暂停或停止，继续时跳过已完成项。'))return;
+    fineSubmitting=true;
+    const payload={root,scope};
+    if(scope==='page')payload.ids=items.map(i=>i.id);
+    if(scope==='one')payload.id=current.id;
+    try{
+      await send('/api/fine',payload);
+    } catch(e) {toast(e.message)}
+    finally {fineSubmitting=false;await load()}
+  }
+  for(const [id,scope,available] of [['fineOne','one',pending(current)],['finePage','page',count],['fineAll','all',true]]){
+    const button=$(id);
+    button.disabled=!!blocked || !available;
+    button.onclick=()=>submit(scope);
+  }
 }

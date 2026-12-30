@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vellum · 局域网共读 — Feet Detector</title>
+  <style>
+    :root { color-scheme: light; --paper:#f1ebdf; --paper-2:#faf6ee; --ink:#211d18; --muted:#82786a; --line:rgba(33,29,24,.2); --accent:#b54027; --accent-2:#93311d; --serif:"Palatino Linotype","Book Antiqua","Songti SC",SimSun,Georgia,serif; --sans:"Segoe UI","Microsoft YaHei UI",sans-serif; --mono:"Cascadia Mono",Consolas,monospace; }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px; color: var(--ink); font-family: var(--sans); background: radial-gradient(ellipse 60% 45% at 50% 0%, rgba(181,64,39,.1), transparent 62%), var(--paper); }
+    body::before { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .04; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E"); }
+    .card { position: relative; width: min(430px, 94vw); padding: 34px 30px 28px; background: var(--paper-2); border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 26px 70px rgba(55,40,20,.16); }
+    .seal { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 18px; border-radius: 3px; background: var(--accent); color: #f8efe0; }
+    .seal svg { width: 28px; height: 28px; transform: rotate(-8deg); }
+    .eyebrow { margin: 0 0 8px; font-family: var(--mono); font-size: 9.5px; font-weight: 600; letter-spacing: .18em; color: var(--muted); text-transform: uppercase; }
+    h1 { margin: 0 0 10px; font-family: var(--serif); font-size: 28px; font-weight: 500; letter-spacing: -.01em; line-height: 1.2; }
+    p { margin: 0 0 20px; color: var(--muted); font-size: 11.5px; line-height: 1.9; }
+    input { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 2px; background: var(--paper); color: var(--ink); font-size: 13px; letter-spacing: .06em; outline: none; transition: border-color .15s; }
+    input:focus { border-color: var(--accent); }
+    button { width: 100%; margin-top: 12px; padding: 11px; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent); color: #fff8ef; font-family: var(--sans); font-size: 12px; font-weight: 600; letter-spacing: .04em; cursor: pointer; transition: background .15s; }
+    button:hover { background: var(--accent-2); }
+    output { display: block; min-height: 18px; margin-top: 12px; color: var(--accent-2); font-size: 11px; text-align: center; }
+    .foot { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .06em; line-height: 1.8; }
+  </style>
+</head>
+<body>
+  <form class="card" id="pairForm">
+    <div class="seal" aria-hidden="true">
+      <svg viewBox="0 0 64 64"><g fill="currentColor"><ellipse cx="32" cy="43" rx="13" ry="14"/><circle cx="19" cy="21" r="4"/><circle cx="27" cy="16" r="4"/><circle cx="36" cy="16" r="3.6"/><circle cx="44" cy="20" r="3.2"/><circle cx="50" cy="27" r="2.6"/></g></svg>
+    </div>
+    <p class="eyebrow">VELLUM · 写真图录 · FEET DETECTOR</p>
+    <h1>来，共读这一册。</h1>
+    <p>请在主机图库顶部点击局域网，核对浏览器证书的 SHA-256 指纹与主机显示一致后，输入本次运行的一次性配对码。</p>
+    <input type="password" id="code" autocomplete="off" required placeholder="输入主机配对码…" aria-label="配对码">
+    <button type="submit">验证并翻开图录</button>
+    <output id="err"></output>
+    <div class="foot">同一局域网 · HTTPS 加密 · 本机运算 · 原图只读</div>
+  </form>
+  <script>
+    document.getElementById('pairForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const out = document.getElementById('err');
+      out.textContent = '';
+      const r = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: document.getElementById('code').value.trim() })
+      });
+      if (r.ok) location.reload();
+      else out.textContent = (await r.json()).error || '验证失败';
+    };
+  </script>
+</body>
+</html>

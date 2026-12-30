@@ -1,4 +1,6 @@
 import networking
+from gallery_jobs import QUICK_VERSION
+import gc
 import gzip
 import hashlib
 import json
@@ -54,6 +56,8 @@ with db() as c:
         active INTEGER DEFAULT 1)''')
 
     c.execute('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+    c.execute('''CREATE TABLE IF NOT EXISTS quick_boxes (
+        image_id INTEGER PRIMARY KEY, token TEXT NOT NULL, version TEXT NOT NULL, result TEXT NOT NULL)''')
     saved = c.execute("SELECT value FROM settings WHERE key='library'").fetchone()
     if saved and not os.getenv('FEET_LIBRARY'):
         ROOT = Path(saved[0])
@@ -76,6 +80,11 @@ backend = os.getenv('FEET_BACKEND','cuda').lower()
 if backend not in ('trt','cuda','cpu'): backend='cuda'
 engine = dict(status='等待加载',mode=backend)
 warming = False
+warm_ms = None
+warm_errors = []
+upgrading = False
+upgrade_ms = None
+upgrade_error = None
 with db() as c:
     saved_engine=c.execute("SELECT value FROM settings WHERE key='engine'").fetchone()
     if saved_engine and saved_engine[0] in ('cpu','cuda','trt') and 'FEET_BACKEND' not in os.environ:
@@ -94,45 +103,111 @@ def publish(row_id=None):
             del history[:1024]
 
 
-def get_analyzer():
+PRELOAD_LABELS = {
+    'pose': '加载姿态模型',
+    'fallback': '加载快速识别模型',
+    'segment': '加载分割模型',
+    'classify': '加载分类模型',
+}
+
+
+def _get_analyzer_locked():
     global analyzer
+    if analyzer is None:
+        engine.update(status='初始化识别引擎')
+        try:
+            import accelerator
+            accelerator.BACKEND=engine['mode']
+            from vision import Analyzer
+            model=Analyzer(warm_pose=False)
+            model.enrich=app.config.get('STUDIO_METRICS',False)
+            analyzer=model
+        except Exception:
+            engine.update(status='加载失败')
+            raise
+    return analyzer
+
+
+def _load_models_locked(model,names):
+    """Materialize cached models while model_lock is held.
+
+    The engine status tracks the model being initialized so a slow TensorRT
+    session or SlimSAM load is visible as prewarming rather than a stalled
+    first photo.
+    """
+    try:
+        for name in names:
+            if name in vars(model):
+                continue
+            engine.update(status=PRELOAD_LABELS.get(name,'加载模型'))
+            getattr(model,name)
+    except Exception:
+        engine.update(status='加载失败')
+        raise
+    return model
+
+
+def preload_names():
+    # Optional eager pose is for hosts with extra VRAM. Never preload segmentation or CLIP.
+    if os.getenv('FEET_PRELOAD_POSE')=='1':
+        return ('fallback','pose')
+    return ('fallback',)
+
+
+def ensure_models(names):
+    """Load the named models now, before the first image of a task."""
     with model_lock:
-        if analyzer is None:
-            engine.update(status='加载模型')
-            try:
-                import accelerator
-                accelerator.BACKEND=engine['mode']
-                from vision import Analyzer
-                analyzer=Analyzer()
-                analyzer.enrich=app.config.get('STUDIO_METRICS',False)
-                engine.update(status='就绪')
-            except Exception:
-                engine.update(status='加载失败')
-                raise
-        return analyzer
+        model=_get_analyzer_locked()
+        _load_models_locked(model,names)
+        engine.update(status='就绪')
+    return model
+
+
+def get_analyzer():
+    with model_lock:
+        fresh=analyzer is None
+        model=_get_analyzer_locked()
+        if fresh:
+            engine.update(status='就绪')
+        return model
 
 
 def warm():
-    global warming
+    global warming,warm_ms,warm_errors
+    started=time.monotonic()
+    errors=[]
     try:
-        get_analyzer()
-    except Exception:
+        ensure_models(preload_names())
+    except Exception as exc:
+        errors.append(f'{type(exc).__name__}: {exc}')
         traceback.print_exc()
     finally:
-        warming=False
+        warm_ms=round((time.monotonic()-started)*1000)
+        warm_errors=errors
+        with lock:
+            warming=False
+        print(f'[preload] {engine["status"]} · {warm_ms} ms'
+              + (f' · {"; ".join(errors)}' if errors else ''),flush=True)
 
 
 def warm_async():
-    global warming
-    if not warming and analyzer is None:
+    global warming,warm_ms,warm_errors
+    with lock:
+        if warming or upgrading:
+            return False
         warming=True
-        threading.Thread(target=warm,daemon=True).start()
+        warm_ms=None
+        warm_errors=[]
+    threading.Thread(target=warm,daemon=True,name='model-preload').start()
+    return True
 
 
 def engine_state():
     module=sys.modules.get('accelerator')
     return dict(engine,providers=dict(getattr(module,'providers',{})) if module else {},
-                fallback=list(getattr(module,'warnings',{})) if module else [],warming=warming)
+                fallback=list(getattr(module,'warnings',{})) if module else [],warming=warming,
+                warm_ms=warm_ms,warm_errors=list(warm_errors),upgrading=upgrading,
+                upgrade_ms=upgrade_ms,upgrade_error=upgrade_error)
 
 
 def check():
@@ -476,8 +551,8 @@ def set_engine():
     mode=request.json.get('mode')
     if mode not in ('cpu','cuda','trt'): abort(400)
     with lock:
-        if state['running'] or warming:
-            return jsonify(error='请等本次检测或加载结束'),409
+        if state['running'] or warming or upgrading:
+            return jsonify(error='请等当前任务、预热或 TensorRT 后台加载结束'),409
         if mode!=engine['mode'] or request.json.get('reload'):
             with model_lock:
                 analyzer=None
@@ -540,8 +615,14 @@ def gallery_payload(studio=False):
                     "WHEN w.stage='evaluated' AND w.evaluation!='' THEN w.evaluation "
                     "ELSE "+analysis+" END")
         fields += ",CASE WHEN w.stage='evaluated' AND w.evaluation!='' THEN 1 ELSE 0 END AS evaluated"
-    query = f'SELECT {fields},{analysis} AS result FROM images i{join} WHERE i.active=1'
     args = [VERSION]
+    with db() as db_check:
+        have_quick = db_check.execute("SELECT 1 FROM sqlite_master WHERE name='quick_boxes'").fetchone()
+    if have_quick:
+        join += ' LEFT JOIN quick_boxes q ON q.image_id=i.id AND q.token=i.token AND q.version=?'
+        args.append(QUICK_VERSION)
+        analysis = 'COALESCE(NULLIF('+analysis+",''),q.result)"
+    query = f'SELECT {fields},{analysis} AS result FROM images i{join} WHERE i.active=1'
     if full:
         query += ' ORDER BY i.path'
     else:
@@ -608,6 +689,16 @@ def live_page():
         return jsonify(error=str(exc)),400
 
 
+@app.post('/api/fine')
+def fine_job():
+    from gallery_jobs import start_fine
+    try:
+        start_fine(sys.modules[__name__],request.get_json() or {})
+    except ValueError as exc:
+        return jsonify(error=str(exc)),409
+    return jsonify(state)
+
+
 @app.post('/api/resegment')
 def resegment_job():
     from resegment import start as start_masks
@@ -629,6 +720,8 @@ def control():
         with lock:
             if request.json.get('root',str(ROOT))!=str(ROOT):
                 return jsonify(error='图库已切换，请刷新页面'),409
+            if warming and action!='scan':
+                return jsonify(error='模型正在预热，请稍候'),409
             if not start(action,tuple(ids) if action=='page' else ()):
                 return jsonify(error='已有任务运行中'),409
     elif action=='pause': pause.set();state.update(paused=True)
@@ -675,10 +768,12 @@ if __name__=='__main__':
     port=int(os.getenv('FEET_PORT','5876'))
     server=create_server(app,host='127.0.0.1',port=port,threads=6)
     start()
-    threading.Thread(target=networking.serve_lan,args=(app,int(os.getenv('FEET_LAN_PORT',str(port+1)))),daemon=True).start()
-    # Prepare the main model off the request path. TensorRT compilation is explicit.
-    if engine['mode']=='cuda' and os.getenv('FEET_PRELOAD','1')!='0':
+    # Only load the fast detector by default.
+    # Live detection waits for warming to finish; FEET_PRELOAD=0 keeps the
+    # old on-demand loading behavior (for example when sharing the GPU).
+    if os.getenv('FEET_PRELOAD','1')!='0':
         warm_async()
+    threading.Thread(target=networking.serve_lan,args=(app,int(os.getenv('FEET_LAN_PORT',str(port+1)))),daemon=True).start()
     print(f'Local http://127.0.0.1:{port}/',flush=True)
     if '--quiet' not in sys.argv:
         webbrowser.open(f'http://127.0.0.1:{port}/')

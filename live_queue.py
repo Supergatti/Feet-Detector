@@ -1,4 +1,5 @@
 """One reusable inference thread, with a replaceable page of pending ids."""
+from gallery_jobs import QUICK_VERSION, quick_job
 from collections import deque
 import json
 from pathlib import Path
@@ -47,10 +48,7 @@ def _serve():
         page = _inbox.get()
         core = page.core
         try:
-            if page.pipeline:
-                page.pipeline._run('detect',page)
-            else:
-                core.run_job('page',page)
+            quick_job(core,page)
         except Exception as exc:
             core.failure('自动检测',exc)
             core.state.update(running=False,paused=False,phase='失败')
@@ -73,6 +71,10 @@ def submit(core, data):
     with core.lock:
         if data.get('root') != str(core.ROOT):
             return 'refresh'
+        # Let startup prewarming finish before auto detection claims the
+        # inference thread; the page queue will be retried by the UI.
+        if core.warming:
+            return 'warming'
         if core.state['running'] and (core.worker is not _current or not _current
                                      or owner != _current.owner or core.stop.is_set()):
             return 'busy'
@@ -86,7 +88,9 @@ def submit(core, data):
                     query += """ AND NOT EXISTS (
                         SELECT 1 FROM studio_work w WHERE w.image_id=i.id
                         AND w.token=i.token AND w.stage IN ('detected','evaluated'))"""
-                pending = {r['id'] for r in db.execute(query,(*ids,core.VERSION))
+                query += ''' AND NOT EXISTS (SELECT 1 FROM quick_boxes q WHERE q.image_id=i.id
+                             AND q.token=i.token AND q.version=?)'''
+                pending = {r['id'] for r in db.execute(query,(*ids,core.VERSION,QUICK_VERSION))
                            if Path(r['path']).is_relative_to(core.ROOT)}
             ids = [i for i in ids if i in pending]
         with _guard:
@@ -103,8 +107,8 @@ def submit(core, data):
             core.stop.clear()
             core.pause.clear()
             page = Page(core,pipeline,owner)
-            core.state.update(scope='page',stage='detect',running=True,paused=False,
-                              phase='准备检测与分割',done=0,total=0,errors=[],seconds=0,
+            core.state.update(scope='page',stage='quick',running=True,paused=False,
+                              phase='加载快速识别模型',done=0,total=0,errors=[],seconds=0,
                               live_owner=owner,timings={})
             page.replace(ids)
             core.worker = _current = page
@@ -134,4 +138,3 @@ def events(core, since):
         yield 'event: renew\ndata: 1\n\n'
     finally:
         core.live_slots.release()
-

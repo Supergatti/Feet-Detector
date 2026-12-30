@@ -59,7 +59,7 @@ const NAVS = [
   { label: '已隐藏', icon: 'hidden', test: (i) => !!i.hidden },
 ];
 const FILTER_GROUPS = {
-  stage: { label: '处理阶段', options: ['待检测', '待评价', '已评价', '已检测'] },
+  stage: { label: '处理阶段', options: ['待检测', '已粗检', '待评价', '已评价', '已检测'] },
   status: { label: '识别结果', options: ['已检出', '待确认', '未检出', '待分析'] },
   wear: { label: '穿着状态', options: ['裸足', '露脚鞋', '丝袜', '袜子', '其他鞋', '不确定'] },
   parts: { label: '可见部位', options: ['脚趾', '脚背', '脚底', '后脚跟', '足弓'] },
@@ -166,7 +166,7 @@ function statusClass(s) { return s === '已检出' ? 'ok' : s === '待确认' ? 
 function row(label, value) { return `<div class="data-row"><span>${esc(label)}</span><b>${esc(value ?? '—')}</b></div>`; }
 
 /* ── Navigation / filters UI ──────────────────────────────── */
-const galleryIndex=incrementalGallery([...NAVS.map(n=>n.test),i=>i.feet?.length,i=>i.needs_eval]);
+const galleryIndex=incrementalGallery([...NAVS.map(n=>n.test),i=>!i.quick&&i.feet?.length,i=>i.needs_eval]);
 function renderNav() {
   $('navViews').innerHTML = NAVS.map((nav, idx) => {
     const count = galleryIndex.counts[idx];
@@ -374,11 +374,12 @@ function paint(force = false) {
     if (stage === 'evaluated' && beauty !== null) tags.push(`<span class="tag-badge accent">质感 ${beauty.toFixed(1)}</span>`);
     if (item.manual) tags.push('<span class="tag-badge accent">已微调</span>');
     let meta;
-    if (stage === 'idle') meta = '待检测';
+    if (stage === 'quick') meta = '粗检 · ' + item.status;
+    else if (stage === 'idle') meta = '待检测';
     else if (stage === 'detected') meta = item.needs_eval ? '待评价' : esc(item.status || '未检出');
     else meta = (item.status === '已检出' || item.status === '待确认') && feet.length ? `脚部 ${fmtPercent(item.percent)}` : esc(item.status || '待分析');
     el.innerHTML = `<img src="${asset(item, 'thumb')}" alt="${esc(item.name)}" loading="lazy" decoding="async" draggable="false">`
-      + '<div class="card-shade"></div>'
+      + quickFrame(item) + '<div class="card-shade"></div>'
       + `<div class="card-top"><div class="card-tags">${tags.join('')}</div><button type="button" class="fav-btn ${item.fav ? 'liked' : ''}" title="收藏" aria-label="收藏">${icon('heart')}</button></div>`
       + `<div class="card-bottom"><span class="card-name">${esc(item.name)}</span><span class="card-meta">${meta}</span></div>`;
     el.addEventListener('click', () => selectItem(item));
@@ -391,6 +392,7 @@ function paint(force = false) {
 function selectItem(item) {
   if (!item) return;
   state.current = item;
+  updateFine(state.pageItems,item,serverRoot);
   for (const el of $('galleryGrid').children) el.classList.toggle('selected', +el.dataset.id === item.id);
   details();
 }
@@ -424,7 +426,7 @@ function scoreCard(label, value) {
   return `<div class="score-card"><span>${esc(label)}</span><div class="score-value">${v === null ? '—' : v.toFixed(1)}</div><div class="score-track"><i style="width:${width}%"></i></div></div>`;
 }
 function details() {
-  const pane = $('rightPane');
+  const pane = $('inspector');
   const item = state.current;
   renderedDetailKey = JSON.stringify(item ?? null);
   if (!item) {
@@ -472,12 +474,12 @@ function details() {
     </div>`;
   }).join('');
 
-  const feetBlock = feet.length
+  const feetBlock = item.quick ? quickSummary(item) : feet.length
     ? (evaluated
       ? `<div class="block"><div class="metric-hero"><span>脚部画面占比</span><b>${fmtPercent(item.percent)}</b></div>${row('分割并集', item.pixels ? fmtNum(item.pixels) + ' px' : '分割失败')}${row('检测区域', feet.length + ' 个')}${feetHtml}</div>`
       : `<div class="block"><div class="metric-hero"><span>脚部画面占比</span><b>${fmtPercent(item.percent)}</b></div>${row('分割并集', item.pixels ? fmtNum(item.pixels) + ' px' : '分割失败')}${row('检测区域', feet.length + ' 个')}<p class="block-hint">识别与分割已完成；穿着/部位分类和美学评分待评价。</p>${feetHtml}</div>`)
     : `<div class="block"><h3 class="block-title">脚部识别</h3><p class="block-hint">${stage === 'idle'
-      ? '还没有检测结果。点击上方「检测」或右侧的「检测这张」识别并分割脚部。'
+      ? '等待自动粗检，也可以直接精检当前图片。'
       : stage === 'evaluated' ? '未定位到脚部；可以尝试换一张更清晰的图片，或查看原图。' : '未定位到脚部。'}</p></div>`;
 
   const sliderHtml = (key, label, value) => {
@@ -515,7 +517,7 @@ function details() {
   } else if (evaluated) {
     stageActions.push('<button class="action-btn" type="button" data-action="evaluate-one">重新评价</button>');
   }
-  if (item.feet?.length) stageActions.push('<button class="action-btn" type="button" data-action="resegment-one">仅重新分割</button>');
+  if (!item.quick && item.feet?.length) stageActions.push('<button class="action-btn" type="button" data-action="resegment-one">仅重新分割</button>');
   const stageActionsBlock = stageActions.length ? `<div class="action-row stage-actions">${stageActions.join('')}</div>` : '';
 
   const statusPills = [];
@@ -580,7 +582,7 @@ function taskCounts() {
   const list = state.pageItems;
   return {
     scope,
-    resegment: list.filter(i => i.feet?.length).length,
+    resegment: list.filter(i => !i.quick && i.feet?.length).length,
     detect: list.filter((i) => stageOf(i) === 'idle').length,
     evaluate: list.filter((i) => !!i.needs_eval).length,
   };
@@ -594,10 +596,13 @@ function updateChrome() {
   if (actual === 'TensorRT' || actual === 'CUDA') label = `${actual} 加速`;
   else if (actual === 'CPU') label = 'CPU 推理';
   else label = serverEngine.status || '引擎等待中';
+  if (serverEngine.upgrading) label += ' · TRT 准备中';
   if (serverEngine.fallback && serverEngine.fallback.length) label += ' · 已降级';
   $('engineLabel').textContent = label;
   $('engineBtn').classList.toggle('gpu', actual === 'TensorRT' || actual === 'CUDA');
   $('engineBtn').title = '推理设备与加速设置' + (serverEngine.status ? ' · ' + serverEngine.status : '')
+    + (serverEngine.upgrading ? ' · TensorRT 后台加载中（当前使用 CUDA）' : '')
+    + (serverEngine.upgrade_error ? ' · TensorRT 后台加载跳过: ' + serverEngine.upgrade_error : '')
     + (serverEngine.fallback && serverEngine.fallback.length ? ' · 已降级: ' + serverEngine.fallback.join('、') : '');
 
   $('networkLabel').textContent = isHost ? '局域网' : '退出配对';
@@ -610,11 +615,12 @@ function updateChrome() {
   }
   let statusText = serverEngine.status || '等待加载';
   if (serverEngine.warming) statusText += ' · 正在预热模型…';
+  if (serverEngine.upgrading) statusText += ' · TensorRT 后台加载中（当前使用 CUDA）';
   if (serverEngine.fallback && serverEngine.fallback.length) statusText += ' · 已降级: ' + serverEngine.fallback.join('、');
   $('deviceStatus').textContent = statusText;
   const modelRows = Object.entries(serverEngine.providers || {}).map(([name, provider]) => `<div class="provider-row"><span>${esc(MODEL_LABELS[name] || name)}</span><span>${esc(provider)}</span></div>`).join('');
   $('providerList').innerHTML = modelRows || `<div class="provider-row"><span>模型状态</span><span>${esc(serverEngine.status || '等待加载')}</span></div>`;
-  const modalBusy = !isHost || !!job.running || !!serverEngine.warming;
+  const modalBusy = !isHost || !!job.running || !!serverEngine.warming || !!serverEngine.upgrading;
   $('engineModeSelect').disabled = modalBusy;
   $('applyEngineBtn').disabled = modalBusy;
 
@@ -622,7 +628,9 @@ function updateChrome() {
 }
 function updateJobUI() {
   const running = !!job.running;
+  updateFine(state.pageItems,state.current,serverRoot);
   const importing = !!currentImport.running;
+  const warming = !!serverEngine.warming;
   showTimings();
   const counts = taskCounts();
   let text;
@@ -636,9 +644,11 @@ function updateJobUI() {
     }
   } else if (importing) {
     text = `正在导入 · 已发现 ${currentImport.done || 0} 张`;
+  } else if (warming) {
+    text = `模型预热中 · ${serverEngine.status || '加载模型'}`;
   } else {
     text = job.phase || currentImport.phase || '就绪';
-    if (text === '就绪') text = '自动检测与分割已开启';
+    if (text === '就绪') text = '自动粗检已开启';
     if ((job.errors && job.errors.length) || (currentImport.errors && currentImport.errors.length)) text = '部分任务失败';
   }
   $('jobStatusText').textContent = text;
@@ -658,15 +668,15 @@ function updateJobUI() {
     $('jobProgressFill').style.width = '0%';
   }
   live.schedule();
-  $('autoPage').textContent = '本页自动检测与分割 · ' + state.pageItems.filter(i=>stageOf(i)!=='idle').length + '/' + state.pageItems.length;
-  $('resegmentBtn').disabled = running || !counts.resegment;
+  $('autoPage').textContent = '本页自动粗检 · ' + state.pageItems.filter(i=>stageOf(i)!=='idle').length + '/' + state.pageItems.length;
+  $('resegmentBtn').disabled = running || warming || !counts.resegment;
   $('resegmentBtn').title = (counts.scope === 'page' ? '本页' : '全库') + '已有检测框的 ' + counts.resegment + ' 张，保留分类和手动评分';
-  $('evaluateBtn').disabled = running || counts.evaluate === 0;
+  $('evaluateBtn').disabled = running || warming || counts.evaluate === 0;
   $('evaluateLabel').textContent = `评价 · ${counts.evaluate} 张`;
-  $('taskScopeSelect').disabled = running;
+  $('taskScopeSelect').disabled = running || warming;
   $('taskScopeSelect').title = counts.scope === 'page' ? '当前范围：当前页' : '当前范围：全库，重新分割覆盖所有已定位图片';
   $('rescanBtn').disabled = running || importing;
-  $('forceBtn').disabled = running;
+  $('forceBtn').disabled = running || warming;
   const errors = [...(currentImport.errors || []), ...(job.errors || [])];
   $('warnBanner').hidden = errors.length === 0;
   $('warnBanner').textContent = errors.length ? `${errors.length} 项失败 · ${errors[0]}` : '';

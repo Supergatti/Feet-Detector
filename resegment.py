@@ -26,6 +26,8 @@ def start(core, data):
     with core.lock:
         if data.get('root') != str(core.ROOT):
             raise ValueError('图库已切换，请刷新页面')
+        if core.warming:
+            raise ValueError('模型正在预热，请稍候')
         if core.state['running']:
             raise ValueError('已有任务运行中')
         with core.db() as db:
@@ -149,22 +151,9 @@ def refresh(core, segmenter, row):
 
 def run(core, query, targets):
     try:
-        import accelerator
-        from vision import Analyzer
         load_start = time.monotonic()
-        with core.model_lock:
-            accelerator.BACKEND = core.engine['mode']
-            pipeline = sys.modules.get('studio_pipeline')
-            if pipeline:
-                pipeline._release_classifier()
-            if core.analyzer is None:
-                core.analyzer = Analyzer(warm_pose=False)
-                core.analyzer.enrich = bool(pipeline)
-            elif 'classify' in vars(core.analyzer):
-                core.analyzer.unload('classify')
-            core.check()
-            segmenter = core.analyzer.segment
-            core.engine.update(status='就绪')
+        core.check()
+        segmenter = core.ensure_models(('segment',)).segment
         core.state.update(phase='仅重新分割', timings=dict(load=round((time.monotonic()-load_start)*1000)))
         started = time.monotonic()
         for index,(image_id, token) in enumerate(targets,1):

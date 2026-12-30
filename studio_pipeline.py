@@ -1,22 +1,5 @@
-"""Atelier two-stage pipeline with GPU model rotation.
-
-Stage 1 (detect, fast): YOLOX + RTMW pose keypoints locate foot boxes, then
-    SlimSAM-77 (vision encoder + prompt/mask decoder) segments each foot and
-    computes mask pixels, union area/percentage and per-foot sharpness.
-    Large JPEGs are located on a reduced draft first.  Only pose + SlimSAM
-    models are resident on the GPU during this stage.
-
-Stage 2 (evaluate, slower): moves the 4GB GPU to the CLIP classifier (full
-    precision ONNX on CUDA when available; falls back to the original
-    quantized CPU model), classifies wear/view/parts, applies the geometric
-    rules and computes the CIE-Lab aesthetic scores + beauty composite from
-    the masks saved in stage 1.  No pose/SlimSAM model is kept resident while
-    CLIP runs.
-
-The two stages take turns using the GPU ("轮番用 GPU") by unloading the
-previous stage's cached sessions before the next stage loads its own.
-Fast/segmented results live in ``studio_work`` so they never leak into the
-classic Codex UI until a full evaluation is written back to images.analysis.
+"""Manual precision segmentation and evaluation. Cached inference sessions live until
+an explicit engine reset or shutdown. Automatic preview boxes use gallery_jobs instead.
 """
 from __future__ import annotations
 
@@ -301,30 +284,9 @@ def _release_classifier() -> None:
         gc.collect()
 
 
-def _unload_detect_models(analyzer) -> None:
-    if analyzer is not None:
-        unload = getattr(analyzer, 'unload', None)
-        if callable(unload):
-            unload('pose', 'fallback', 'segment', 'classify')
-        else:
-            for name in ('pose', 'fallback', 'segment', 'classify'):
-                try:
-                    delattr(analyzer, name)
-                except AttributeError:
-                    pass
-    _clear_providers(_DETECT_PROVIDERS + _CLIP_PROVIDERS)
-    gc.collect()
-
-
 def _prepare_detect():
-    """Release CLIP, make sure pose + SlimSAM can load for stage 1."""
-    _release_classifier()
-    existing = core.analyzer
-    if existing is not None and 'classify' in vars(existing):
-        existing.unload('classify')
-    analyzer = core.get_analyzer()
+    analyzer = core.ensure_models(('pose', 'fallback'))
     analyzer.checkpoint = core.check
-    _clear_providers(_CLIP_PROVIDERS)
     return analyzer
 
 
@@ -345,10 +307,7 @@ def _get_classifier():
 
 
 def _prepare_evaluate():
-    """Release pose/SlimSAM before CLIP loads on the 4GB GPU."""
-    analyzer = core.analyzer
-    if analyzer is not None and any(k in vars(analyzer) for k in ('pose','fallback','segment','classify')):
-        _unload_detect_models(analyzer)
+    """The CPU classifier coexists with cached pose, DETR and SlimSAM sessions."""
     core.check()
     return _get_classifier()
 
@@ -502,6 +461,8 @@ def start(stage: str, scope: str = 'page', ids=None, image_id=None, force: bool 
         if type(image_id) is not int or image_id < 1:
             raise ValueError('图片编号无效')
     with core.lock:
+        if core.warming:
+            return False, '模型正在预热，请稍候'
         if core.state.get('running'):
             return False, '已有检测或评价任务正在运行'
         targets = _targets(stage,scope,ids,image_id,force)

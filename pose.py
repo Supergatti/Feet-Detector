@@ -4,9 +4,9 @@ import numpy as np
 from accelerator import Session, MODELS
 
 class Pose:
-    def __init__(self):
+    def __init__(self, backend=None, register=True):
         def session(pattern):
-            return Session(next(MODELS.glob(pattern)),trt=True)
+            return Session(next(MODELS.glob(pattern)),trt=True,backend=backend,register=register)
         self.yolo = session('yolox*.onnx')
         self.rtm = session('rtmw*.onnx')
 

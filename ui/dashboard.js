@@ -17,19 +17,22 @@ function duration(seconds){
  return Math.floor(seconds/3600)+' 小时 '+Math.ceil(seconds%3600/60)+' 分钟';
 }
 function updatePanel(){
+ updateFine(pageItems,current,$('root').textContent);
  showTimings();
  const pending=galleryIndex.counts[navs.length];
  const loading=currentImport.running;
+ const warming=!!serverEngine.warming;
+ const upgrading=!!serverEngine.upgrading;
  const gpu=Object.values(serverEngine.providers||{});
  const actual=gpu.includes('TensorRT')?'TensorRT':gpu.includes('CUDA')?'CUDA':gpu.length?'CPU':serverEngine.status;
- $('engineInfo').textContent=actual+(serverEngine.fallback?.length?' · 已降级':'');
+ $('engineInfo').textContent=actual+(upgrading?' · TRT 准备中':'')+(serverEngine.fallback?.length?' · 已降级':'');
  $('engineInfo').title='推理设备与加速设置';
  $('engineInfo').classList.toggle('gpu',actual==='TensorRT'||actual==='CUDA');
  $('networkBtn').textContent=isHost?'局域网':'退出配对';
  $('importInfo').textContent=loading?'导入中 · '+currentImport.done+' 张':currentImport.phase+' · '+items.length+' 张';
  const remaining=job.stage==='resegment'||job.scope==='page'?Math.max(0,job.expected-job.done):
                   job.scope==='force'?Math.max(0,items.length-job.done):pending;
- let detail=job.running?(job.paused?'已暂停':job.phase)+' · 完成 '+job.done+' 张':job.phase==='就绪'?'自动检测与分割已开启':job.phase;
+ let detail=job.running?(job.paused?'已暂停':job.phase)+' · 完成 '+job.done+' 张':warming?'模型预热中 · '+(serverEngine.status||'加载模型'):job.phase==='就绪'?'自动粗检已开启':job.phase;
  if(job.running&&job.seconds>0){
   detail+=' · '+job.seconds+' 秒/张';
   if(remaining&&!loading)detail+=' · 约剩 '+duration(job.seconds*remaining);
@@ -45,14 +48,11 @@ function updatePanel(){
  $('rescan').disabled=job.running||loading;
  const errors=[...currentImport.errors,...job.errors];
  $('warn').hidden=!errors.length;$('warn').textContent=errors.length+' 项失败 · '+(errors[0]??'');
- $('force').disabled=job.running;
- $('segPage').disabled=job.running||!pageItems.some(i=>i.feet.length);
- $('segAll').disabled=job.running||!galleryIndex.counts[navs.length+1];
- if($('segOne'))$('segOne').disabled=job.running;
+ $('force').disabled=job.running||warming;
+ $('segPage').disabled=job.running||warming||!pageItems.some(i=>!i.quick&&i.feet.length);
+ $('segAll').disabled=job.running||warming||!galleryIndex.counts[navs.length+1];
+ if($('segOne'))$('segOne').disabled=job.running||warming;
  live.schedule();
- $('detectAll').disabled=job.running||(!items.length&&!loading);
- $('detectAll').textContent=loading?'全局检测':('全局检测 · '+pending+' 张');
- $('detectAll').title='检测所有待处理图片，导入期间自动跟进新图片';
  $('empty').textContent=loading?'正在导入图片…':items.length?'没有匹配的图片':'目录中没有 JPG 或 PNG 图片';
  $('providerList').replaceChildren();
  for(const [name,label] of Object.entries(serverEngine.providers||{})){
@@ -61,9 +61,9 @@ function updatePanel(){
   item.textContent=model+'　'+label;
   $('providerList').append(item);
  }
- $('deviceStatus').textContent=serverEngine.status+(serverEngine.fallback.length?' · 已降级 '+serverEngine.fallback.join('、'):'');
- $('warm').disabled=job.running||serverEngine.warming;
- $('mode').disabled=!isHost||job.running||serverEngine.warming;
+ $('deviceStatus').textContent=serverEngine.status+(upgrading?' · TensorRT 后台加载中（当前使用 CUDA）':'')+(serverEngine.fallback.length?' · 已降级 '+serverEngine.fallback.join('、'):'');
+ $('warm').disabled=job.running||serverEngine.warming||upgrading;
+ $('mode').disabled=!isHost||job.running||serverEngine.warming||upgrading;
  $('warm').hidden=!isHost;
 }
 async function load(){
@@ -147,7 +147,7 @@ async function chooseKnown(){
  }
  $('directories').showModal();
 }
-for(const [id,action] of [['rescan','scan'],['detectAll','global'],['stopJob','stop'],['force','force']])on(id,()=>control(action));
+for(const [id,action] of [['rescan','scan'],['stopJob','stop'],['force','force']])on(id,()=>control(action));
 on('pauseJob',()=>control(job.paused?'resume':'pause'));
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 chips();setFlow(true);load();

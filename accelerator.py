@@ -60,13 +60,18 @@ def options():
     return opts
 
 class Session:
-    def __init__(self,path, gpu=True, trt=False):
+    def __init__(self,path, gpu=True, trt=False, backend=None, register=True):
         self.path=Path(path)
+        # Explicit backend lets a background TRT copy be prepared while the
+        # active analyzer is still serving with CUDA. None keeps global mode.
+        self.backend=(backend or BACKEND).lower()
+        self.register=register
+        self.provider=None
         # Opt-in only. Keep the normal launcher and its reference models intact.
         compact=os.getenv('FEET_SLICED_SAM')=='1'
         # 4 GB cards cannot hold the full-size encoder inside the arena limit;
         # switch to the per-head sliced graph automatically.
-        if os.getenv('FEET_SLICED_SAM') is None and gpu and BACKEND!='cpu':
+        if os.getenv('FEET_SLICED_SAM') is None and gpu and self.backend!='cpu':
             vram=total_vram()
             compact=vram is not None and vram<=5*1024**3
         if compact and self.path.name=='vision_encoder.onnx':
@@ -74,14 +79,14 @@ class Session:
         self.name=self.path.stem.split('_')[0]
         if self.name in ('vision','text','prompt'): self.name=self.path.stem
         self.order=['CPUExecutionProvider']
-        if gpu and BACKEND!='cpu':
+        if gpu and self.backend!='cpu':
             prepare()
             if 'CUDAExecutionProvider' in ort.get_available_providers():
                 self.order.insert(0,('CUDAExecutionProvider',dict(
                     device_id=0,arena_extend_strategy='kSameAsRequested',
                     gpu_mem_limit=(2000 if not compact else 900)*1024**2,
                     cudnn_conv_algo_search='HEURISTIC',cudnn_conv_use_max_workspace='0')))
-                if trt and BACKEND=='trt' and 'TensorrtExecutionProvider' in ort.get_available_providers():
+                if trt and self.backend=='trt' and 'TensorrtExecutionProvider' in ort.get_available_providers():
                     try:
                         if os.name=='nt':
                             for name in ('nvinfer_10','nvinfer_plugin_10','nvonnxparser_10'):
@@ -113,7 +118,9 @@ class Session:
                     warnings[self.name]='加速后端不可用，已降级'
                     self.order.pop(0)
                     continue
-                providers[self.name]=actual.replace('ExecutionProvider','').replace('Tensorrt','TensorRT')
+                self.provider=actual.replace('ExecutionProvider','').replace('Tensorrt','TensorRT')
+                if self.register:
+                    providers[self.name]=self.provider
                 return
             except Exception as e:
                 if len(self.order)<2: raise
@@ -130,3 +137,16 @@ class Session:
                 self.session=None
                 self._open()
 
+
+def free_vram():
+    """Bytes currently available to CUDA, or None if it cannot be queried."""
+    try:
+        prepare()
+        lib=ctypes.CDLL('cudart64_12.dll')
+        lib.cudaMemGetInfo.argtypes=[ctypes.POINTER(ctypes.c_size_t)]*2
+        free,total=ctypes.c_size_t(),ctypes.c_size_t()
+        if lib.cudaMemGetInfo(ctypes.byref(free),ctypes.byref(total))==0:
+            return free.value
+    except OSError:
+        pass
+    return None
