@@ -119,39 +119,123 @@ function livePage(getPage) {
   return {schedule,stop,quickAll,viewerModeClick,syncViewer,cancelView,resume(){stopped=false;submitted='';schedule()}};
 }
 
-// Shared by the three device panels. Product-friendly acceleration status & progress.
+// Shared by the three device panels. Honest acceleration status, per-model breakdown & progress.
+const ENGINE_MODEL_LABELS = {
+  footyolo: '核心检测 (FootYOLO)',
+  foot: '核心检测 (FootYOLO)',
+  yolox: '人体检测 (YOLOX)',
+  'rtmw-dw-x-l': '姿态关键点 (RTMW)',
+  vision_encoder: '精细分割编码 (SlimSAM GPU)',
+  vision_encoder_sliced: '精细分割编码 (SlimSAM 省显存GPU)',
+  vision_encoder_quantized: '精细分割编码 (SlimSAM CPU量化)',
+  prompt_encoder_mask_decoder: '精细分割解码 (SlimSAM)',
+  vision_model: '智能评分 (CLIP GPU)',
+  vision_model_quantized: '智能评分 (CLIP 轻量CPU)',
+  text_model: '文本编码 (CLIP GPU)',
+  text_model_quantized: '文本编码 (CLIP CPU)',
+};
+
+const ENGINE_MODEL_ORDER = [
+  'footyolo', 'foot', 'yolox', 'rtmw-dw-x-l',
+  'vision_encoder', 'vision_encoder_sliced', 'vision_encoder_quantized',
+  'prompt_encoder_mask_decoder', 'vision_model', 'vision_model_quantized',
+];
+
+const CORE_ENGINE_MODELS = new Set([
+  'footyolo', 'foot', 'yolox', 'rtmw-dw-x-l',
+  'vision_encoder', 'vision_encoder_sliced', 'vision_encoder_quantized',
+  'prompt_encoder_mask_decoder',
+]);
+
+function _escEngine(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function engineHealth(e) {
+  if (!e) return 'cpu';
+  if (e.health) return e.health;
+  if (e.warming || e.upgrading || e.downloading) return 'busy';
+  const mode = e.mode || 'cpu';
+  if (mode === 'cpu') return 'cpu';
+  const provs = e.providers || {};
+  const degraded = Object.entries(provs).filter(([k, v]) => CORE_ENGINE_MODELS.has(k) && (v === 'CPU' || k === 'vision_encoder_quantized'));
+  if (degraded.length || e.upgrade_error || (e.warm_errors && e.warm_errors.length) || (e.missing_gpu_models && e.missing_gpu_models.length)) return 'degraded';
+  if (mode === 'trt' && provs.footyolo === 'TensorRT') return 'trt';
+  if (Object.entries(provs).some(([k, v]) => CORE_ENGINE_MODELS.has(k) && (v === 'CUDA' || v === 'TensorRT'))) return 'cuda';
+  return 'idle';
+}
+
+function engineWarningSummary(e) {
+  if (!e || engineHealth(e) !== 'degraded') return '';
+  if (e.download_error) return 'GPU 模型下载失败：' + e.download_error;
+  if (e.missing_gpu_models && e.missing_gpu_models.length) {
+    return '缺少 GPU 模型 ' + e.missing_gpu_models.map(m => m.file).join('、') + '，精细分割将降级为 CPU（点击顶部引擎按钮可下载）';
+  }
+  const reasons = e.reasons || {};
+  const degraded = e.degraded_models || [];
+  if (degraded.length) {
+    const first = degraded[0];
+    const label = ENGINE_MODEL_LABELS[first] || first;
+    const why = reasons[first] ? ' · ' + reasons[first] : '';
+    return `加速已降级：${label} 当前运行在 CPU${why}`;
+  }
+  if (e.upgrade_error) return 'TensorRT 切换未完成：' + e.upgrade_error;
+  if (e.warm_errors && e.warm_errors.length) return '模型加载异常：' + e.warm_errors[0];
+  const firstReason = Object.entries(reasons).find(([k]) => CORE_ENGINE_MODELS.has(k));
+  if (firstReason) return `${ENGINE_MODEL_LABELS[firstReason[0]] || firstReason[0]}：${firstReason[1]}`;
+  return '部分核心模型未运行在 GPU，请点击引擎按钮查看明细';
+}
+
 function engineCaption(e, label) {
+  if (!e) return '⚡ 尝试显卡加速';
+  if (e.downloading) return e.download_status || '正在下载 GPU 模型…';
   if (e.upgrading) return e.upgrade_phase || '正在编译极速引擎…';
   if (e.warming) return e.status && e.status !== '等待加载' ? e.status + '…' : '正在准备加速…';
+  const health = engineHealth(e);
+  if (health === 'degraded') return '⚠ 部分 CPU（点击查看）';
+  if (health === 'trt') return '⚡ 极速引擎 (TRT)';
+  if (health === 'cuda') return '⚡ 显卡加速 (CUDA)';
   if (e.mode === 'cpu' || label === 'CPU' || label === 'CPU 推理') return '⚡ 尝试显卡加速';
-  if (label === 'TensorRT' || label === 'TensorRT 加速') return '⚡ 极速引擎';
-  if (label === 'CUDA' || label === 'CUDA 加速') return '⚡ 显卡加速';
   if (e.status && !['等待加载','就绪'].includes(e.status)) return e.status;
-  return '⚡ 尝试显卡加速';
+  return e.mode === 'trt' ? '⚡ 极速引擎 (待加载)' : e.mode === 'cuda' ? '⚡ 显卡加速 (待加载)' : '⚡ 尝试显卡加速';
 }
 
 function engineDetails(e) {
+  if (!e) return '';
+  if (e.downloading) return e.download_status || '正在下载缺失的 GPU 模型，请稍候…';
   if (e.warming) return (e.status || '正在准备识别引擎') + '，请稍候…';
-  if (e.upgrading) return (e.upgrade_phase || '正在后台编译极速引擎') + '（期间可正常看图）';
-  if (e.upgrade_error) return '已保持当前流畅模式 · ' + e.upgrade_error;
-  if (e.warm_errors?.length) return '已自动切回标准模式 · ' + e.warm_errors[0];
-  const providers = Object.values(e.providers || {});
-  if (providers.includes('TensorRT')) return '极速引擎（TensorRT）已启用，识别与分割已达最高速度。';
-  if (providers.includes('CUDA')) return '显卡加速（CUDA）已启用，畅快流畅。';
+  if (e.upgrading) return (e.upgrade_phase || '正在后台编译极速引擎') + '（期间由 CPU 临时接管，编完后姿态与分割会一并切至 GPU）';
+  const health = engineHealth(e);
+  if (health === 'degraded') {
+    const lines = ['检测到加速降级（以下问题已如实列出）：'];
+    if (e.missing_gpu_models && e.missing_gpu_models.length) {
+      lines.push('• 缺少 GPU 模型文件：' + e.missing_gpu_models.map(m => 'models/' + m.file).join('、'));
+    }
+    if (e.upgrade_error) lines.push('• 极速引擎：' + e.upgrade_error);
+    if (e.warm_errors && e.warm_errors.length) lines.push('• 启动加载：' + e.warm_errors[0]);
+    const degraded = e.degraded_models || [];
+    const reasons = e.reasons || {};
+    if (degraded.length) {
+      lines.push('• 运行在 CPU 的核心模型：' + degraded.map(k => (ENGINE_MODEL_LABELS[k] || k) + (reasons[k] ? `（${reasons[k]}）` : '')).join('；'));
+    }
+    return lines.join('\n');
+  }
+  if (health === 'trt') return '极速引擎（TensorRT + CUDA）已全部就绪，所有已加载的核心识别与分割模型均运行在显卡上。';
+  if (health === 'cuda') return '显卡加速（CUDA）已全部就绪，所有已加载的核心识别与分割模型均运行在显卡上。';
   if (e.mode === 'cpu') return '当前为标准模式（CPU），全电脑通用。如有 NVIDIA 显卡，可点击下方一键开启加速。';
-  return '识别引擎已就绪，点击下方卡片可随时切换加速模式。';
+  return '识别引擎已就绪（模型将在首次识别时按需加载），下方可查看各模型真实运行设备。';
 }
 
 const ENGINE_CARDS = [
   { mode: 'cpu',  badge: '默认 · 零依赖', title: '标准模式（CPU）', desc: '任何电脑都能直接流畅运行，不占用显卡资源。' },
-  { mode: 'cuda', badge: '推荐 · 提速 5–10×', title: '显卡加速（CUDA）', desc: '检测 NVIDIA 显卡环境并一键启用，大幅加快看图与识别速度。' },
-  { mode: 'trt',  badge: '极致速度', title: '极速引擎（TensorRT）', desc: '后台自动编译约 1–2 分钟，期间由 CPU 照常看图与识别，编完自动无缝提速。' },
+  { mode: 'cuda', badge: '推荐 · 提速 5–10×', title: '显卡加速（CUDA）', desc: '所有核心检测、姿态与精细分割均在 NVIDIA 显卡上运行。' },
+  { mode: 'trt',  badge: '极致速度', title: '极速引擎（TensorRT）', desc: '后台编译核心检测 TensorRT（约 1–2 分钟），期间由 CPU 临时接管，编完后姿态与分割自动切回显卡。' },
 ];
 
 function renderEngineCards(container, e, busy, onSelect) {
   if (!container) return;
   const currentMode = e.mode || 'cpu';
-  const activeBusy = !!(e.warming || e.upgrading);
+  const activeBusy = !!(e.warming || e.upgrading || e.downloading);
   container.innerHTML = ENGINE_CARDS.map((card) => {
     const isCurrent = currentMode === card.mode;
     const stateText = isCurrent
@@ -168,12 +252,63 @@ function renderEngineCards(container, e, busy, onSelect) {
   });
 }
 
+function renderEngineModels(container, e, opts = {}) {
+  if (!container || !e) return;
+  const provs = e.providers || {};
+  const reasons = e.reasons || {};
+  const mode = e.mode || 'cpu';
+  const missing = (mode !== 'cpu' && Array.isArray(e.missing_gpu_models)) ? e.missing_gpu_models : [];
+  const keys = Object.keys(provs);
+  keys.sort((a, b) => {
+    const ia = ENGINE_MODEL_ORDER.indexOf(a), ib = ENGINE_MODEL_ORDER.indexOf(b);
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a.localeCompare(b);
+  });
+
+  let html = '<div class="engine-models-head"><span>各模型真实运行设备</span><small>' + (keys.length ? `已加载 ${keys.length} 个` : '尚未加载模型') + '</small></div>';
+  if (keys.length) {
+    html += '<div class="engine-model-list">' + keys.map((k) => {
+      const p = provs[k];
+      const isCore = CORE_ENGINE_MODELS.has(k);
+      const isUnexpectedCpu = mode !== 'cpu' && isCore && (p === 'CPU' || k === 'vision_encoder_quantized');
+      const badgeClass = isUnexpectedCpu ? 'is-warn' : p === 'TensorRT' ? 'is-trt' : p === 'CUDA' ? 'is-cuda' : 'is-cpu';
+      const label = ENGINE_MODEL_LABELS[k] || k;
+      const reason = reasons[k] || (isUnexpectedCpu && !e.upgrading ? '未在 GPU 上运行' : '');
+      return '<div class="engine-model-row">'
+        + '<div class="engine-model-main"><span class="engine-model-name">' + _escEngine(label) + '</span>'
+        + '<span class="engine-model-badge ' + badgeClass + '">' + _escEngine(p) + '</span></div>'
+        + (reason ? '<div class="engine-model-reason">' + _escEngine(reason) + '</div>' : '')
+        + '</div>';
+    }).join('') + '</div>';
+  } else {
+    html += '<div class="engine-model-empty">开始识别或预热后，此处会如实列出每个模型的实际设备（TensorRT / CUDA / CPU）。</div>';
+  }
+
+  if (missing.length) {
+    const canDownload = !!opts.isHost && !opts.busy;
+    html += '<div class="engine-missing-box">'
+      + '<div class="engine-missing-title">⚠ 缺少 GPU 模型文件（精细分割将退回 CPU）</div>'
+      + '<div class="engine-missing-files">' + missing.map(m => 'models/' + _escEngine(m.file) + '（' + _escEngine(m.label) + '）').join('、') + '</div>'
+      + (e.download_error ? '<div class="engine-model-reason">' + _escEngine(e.download_error) + '</div>' : '')
+      + (opts.onDownload ? '<button type="button" class="engine-dl-btn" data-download-gpu' + (canDownload ? '' : ' disabled') + '>'
+        + (e.downloading ? '<i class="engine-spin"></i>正在下载…' : '一键下载缺失的 GPU 模型') + '</button>' : '')
+      + '</div>';
+  } else if (e.download_error) {
+    html += '<div class="engine-model-reason">' + _escEngine(e.download_error) + '</div>';
+  }
+
+  container.innerHTML = html;
+  const dlBtn = container.querySelector('[data-download-gpu]');
+  if (dlBtn && opts.onDownload) dlBtn.onclick = () => opts.onDownload();
+}
+
 function updateEngineProgress(wrap, labelEl, e) {
   if (!wrap) return;
-  const active = !!(e.warming || e.upgrading);
+  const active = !!(e.warming || e.upgrading || e.downloading);
   wrap.hidden = !active;
   if (active && labelEl) {
-    labelEl.textContent = e.upgrading
+    labelEl.textContent = e.downloading
+      ? (e.download_status || '正在下载缺失的 GPU 模型…')
+      : e.upgrading
       ? (e.upgrade_phase || '正在编译极速引擎（期间可正常浏览图片）…')
       : ((e.status || '正在预热识别引擎') + '…');
   }
@@ -191,7 +326,7 @@ function nextRefresh(refresh) {
   live.syncViewer();
   if (!job.running || document.hidden) {
     disconnectStream();
-    return setTimeout(refresh,document.hidden?6000:serverEngine.warming?350:serverEngine.upgrading?800:currentImport.running?550:5000);
+    return setTimeout(refresh,document.hidden?6000:(serverEngine.warming||serverEngine.downloading)?350:serverEngine.upgrading?800:currentImport.running?550:5000);
   }
   if (!window.EventSource || Date.now()<retryStreamAt) return setTimeout(refresh,600);
   if (!resultStream) {
@@ -218,14 +353,26 @@ function nextRefresh(refresh) {
   return setTimeout(refresh,serverEngine.upgrading?800:4000);
 }
 
-function showTimings() {
-  const out=document.getElementById('inferenceTimes');
+function showTimings(targetId = 'inferenceTimes') {
+  const out=document.getElementById(targetId);
+  if (!out) return;
   const t=job.timings || {};
-  out.title=Object.entries({measure:'局部测量',png:'蒙版编码与保存'})
-    .filter(([key])=>t[key]!=null).map(([key,label])=>label+' '+t[key]+' ms').join(' · ');
-  out.textContent=Object.entries({load:'模型加载',detect:'定位',decode:'读取',segment:'分割与测量',classify:'评价',write:'写入'})
-    .filter(([key])=>t[key]!=null && (t[key]>0 || !['load','decode'].includes(key))).map(([key,label])=>label+' '+t[key]+' ms').join(' · ');
-  out.hidden=!out.textContent;
+  const entries = [
+    ['load', '模型加载'],
+    ['decode', '解码'],
+    ['detect', '定位'],
+    t.seg_infer != null ? ['seg_infer', '分割(SAM)'] : ['segment', '分割'],
+    ['measure', '指标计算(CPU)'],
+    ['png', '蒙版打包'],
+    ['classify', '评价'],
+    ['write', '写入'],
+  ];
+  const parts = entries
+    .filter(([key])=>t[key]!=null && (t[key]>0 || ['detect','seg_infer','segment','write'].includes(key)))
+    .map(([key,label])=>`${label} ${Math.round(t[key])} ms`);
+  out.textContent=parts.join(' · ');
+  out.title=parts.join(' · ');
+  out.hidden=!parts.length;
 }
 
 // Index changed records by id. Keep the active predicate and ordering until the user changes filters.

@@ -132,7 +132,24 @@ def overlap(a,b):
     inter = max(0,min(X,U)-max(x,u))*max(0,min(Y,V)-max(y,v))
     return inter/max(1,min((X-x)*(Y-y),(U-u)*(V-v)))
 
-def candidates(im,poses,det,thorough=False):
+def box_inside_person(box, persons, margin=0.02):
+    """Max fraction of `box` area lying inside any confident person box."""
+    if not persons:
+        return 1.0
+    x, y, X, Y = box
+    area = max(1, (X - x) * (Y - y))
+    best = 0.0
+    for score, (px, py, pX, pY) in persons:
+        if score < 0.45:
+            continue
+        mw = (pX - px) * margin
+        mh = (pY - py) * margin
+        ix = max(0.0, min(X, pX + mw) - max(x, px - mw))
+        iy = max(0.0, min(Y, pY + mh) - max(y, py - mh))
+        best = max(best, (ix * iy) / area)
+    return best
+
+def candidates(im,poses,det,thorough=False,persons=None):
     found = []
     for kp in poses:
         conf = float(kp[:,2].mean())
@@ -160,19 +177,38 @@ def candidates(im,poses,det,thorough=False):
         angle = round(float(np.degrees(np.arctan2(*vec[::-1])))%360) % 360 if full else None
         found.append(dict(box=box,keypoints=kp.tolist(),source='RTMW',score=round(conf,3),partial=cut,angle=angle,side=side,full=full,
                           uncertain=bool(conf<.55 or not full)))
+    has_person = bool(persons and any(s >= 0.45 for s, _ in persons))
     if thorough or not found:
-        for score,box in det(im):
-            if score < FINE_CONF or any(overlap(box,item['box'])>.5 for item in found):
+        for entry in det(im):
+            if isinstance(entry, dict):
+                score, box, views = entry['score'], entry['box'], entry.get('views', 1)
+            else:
+                score, box, views = entry[0], entry[1], 1
+            min_score = 0.52 if views >= 2 else FINE_CONF
+            if score < min_score or any(overlap(box,item['box'])>.5 for item in found):
+                continue
+            if has_person and box_inside_person(box, persons) < 0.50:
+                if not (views >= 2 and score >= 0.80):
+                    continue
+            if has_person and views == 1 and score < 0.62:
                 continue
             x,y,X,Y = box
             found.append(dict(box=box,source='YOLOv8x',score=score,
                               partial=min(x,y,im.width-X,im.height-Y)==0,
-                              angle=None,uncertain=score<.72))
+                              angle=None,uncertain=score<(0.62 if views>=2 else 0.72)))
     return found
 
 def sharpness(crop,mask):
-    gray = cv2.cvtColor(np.asarray(crop),cv2.COLOR_RGB2GRAY)
-    if min(gray.shape)<32: return None
+    arr = np.asarray(crop)
+    h, w = arr.shape[:2]
+    if min(h, w) < 32: return None
+    if max(h, w) > 1024:
+        s = 1024.0 / max(h, w)
+        nw, nh = max(32, int(round(w * s))), max(32, int(round(h * s)))
+        arr = cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_AREA)
+        if mask is not None:
+            mask = cv2.resize(mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+    gray = cv2.cvtColor(arr,cv2.COLOR_RGB2GRAY)
     roi = cv2.erode(mask,np.ones((7,7),np.uint8))>0 if mask is not None else np.ones_like(gray,bool)
     if roi.sum()<300: return None
     midtones = gray[roi]
@@ -196,6 +232,8 @@ class Analyzer:
         self.enrich = False
         self.yolo_backend = yolo_backend
         self._yolo_lock = threading.RLock()
+        self._pose_lock = threading.RLock()
+        self._segment_lock = threading.RLock()
         if warm_pose:
             _ = self.pose
 
@@ -220,6 +258,10 @@ class Analyzer:
         with self._yolo_lock:
             return self.foot_yolo(image, threshold)
 
+    def detect_feet_tta(self, image, threshold=QUICK_CONF, flip=True, lower=True):
+        with self._yolo_lock:
+            return self.foot_yolo.detect_tta(image, threshold, flip=flip, lower=lower)
+
     @cached_property
     def segment(self):
         return Segmenter()
@@ -231,9 +273,10 @@ class Analyzer:
     def locate(self,im,thorough=False):
         self.checkpoint()
         start = time.monotonic()
-        poses = self.pose(im, self.checkpoint)
+        with self._pose_lock:
+            poses, persons = self.pose.detect(im, self.checkpoint)
         self.checkpoint()
-        result = candidates(im,poses,lambda image:self.detect_feet(image,FINE_CONF),thorough)
+        result = candidates(im,poses,lambda image:self.detect_feet_tta(image,0.52),thorough,persons=persons)
         self.timings = dict(detect=round((time.monotonic()-start)*1000))
         self.checkpoint()
         return result
@@ -258,7 +301,10 @@ class Analyzer:
         if not found:
             return dict(status='未检出',feet=[],pixels=0,percent=0,segmented=True,
                         fine_only=fine)
+        decode_start = time.monotonic()
         im = native if native is not None else reader(path)[0]
+        if native is None:
+            self.timings['decode'] = round((time.monotonic()-decode_start)*1000)
         sx,sy=im.width/source.width,im.height/source.height
         for entry in found:
             if entry.get('keypoints'):
@@ -270,7 +316,8 @@ class Analyzer:
             f.update(parts=[],wear='待评价',view='待评价')
         self.checkpoint()
         start=time.monotonic()
-        segmenter=self.segment
+        with self._segment_lock:
+            segmenter=self.segment
         self.timings['load']=round((time.monotonic()-start)*1000)
         start=time.monotonic()
         result=segment_feet(segmenter,im,found,output,self.checkpoint,self.timings)
@@ -284,7 +331,8 @@ class Analyzer:
             return dict(status='未检出',feet=[],pixels=0,percent=0)
         self.checkpoint()
         started = time.monotonic()
-        segmenter = self.segment
+        with self._segment_lock:
+            segmenter = self.segment
         loaded = time.monotonic()
         self.timings['load'] = round((loaded-started)*1000)
         started = loaded

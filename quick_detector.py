@@ -1,14 +1,22 @@
 """Fuse independent foot boxes with confident pose evidence on the same preview."""
-from vision import candidates, overlap
+from vision import candidates, overlap, box_inside_person
 
 
 def predict(analyzer, preview, check):
-    direct = analyzer.detect_feet(preview)
+    direct = analyzer.detect_feet_tta(preview)
     check()
-    poses = analyzer.pose(preview, check)
-    feet = [dict(box=box, source='YOLOv8x', score=score, uncertain=score < .65,
-                 angle=None) for score, box in direct]
-    for pose in candidates(preview, poses, lambda _: ()):
+    with analyzer._pose_lock:
+        poses, persons = analyzer.pose.detect(preview, check)
+    has_person = bool(persons and any(s >= 0.45 for s, _ in persons))
+    feet = []
+    for entry in direct:
+        score, box, views = entry['score'], entry['box'], entry.get('views', 1)
+        if has_person and box_inside_person(box, persons) < 0.50:
+            if not (views >= 2 and score >= 0.80):
+                continue
+        feet.append(dict(box=box, source='YOLOv8x', score=score,
+                         uncertain=score < (0.58 if views >= 2 else 0.65), angle=None))
+    for pose in candidates(preview, poses, lambda _: (), persons=persons):
         # Only add a foot supported by visible toe/heel evidence. Never mirror
         # the first foot or assume that the other foot is inside the image.
         box = pose['box']

@@ -300,7 +300,7 @@ function layout() {
     let c;
     if (state.layout === 'salon') c = colY.indexOf(Math.min(...colY));
     else c = n % cols;
-    const raw = (item.w && item.h) ? (item.h / item.w) : 1.28;
+    const raw = (item.w && item.h) ? (item.h / item.w) : (item._thumbRatio || 1.28);
     const ratio = state.layout === 'salon' ? Math.max(0.55, Math.min(2.1, raw)) : 1.28;
     const imgH = Math.max(120, Math.round(cw * ratio));
     const h = imgH + capH;
@@ -355,11 +355,9 @@ function paint(force = false) {
     el.querySelector('.plate-fav').addEventListener('click', (ev) => { ev.stopPropagation(); updateItem(item, { fav: item.fav ? 0 : 1 }); });
     if (!item.w || !item.h) {
       el.querySelector('img').addEventListener('load', function onThumbLoad() {
-        if ((!item.w || !item.h) && this.naturalWidth && this.naturalHeight) {
-          item.w = this.naturalWidth;
-          item.h = this.naturalHeight;
+        if (this.naturalWidth && this.naturalHeight) {
+          item._thumbRatio = this.naturalHeight / this.naturalWidth;
           if (state.layout === 'salon' && !lazyLayoutFrame) lazyLayoutFrame = requestAnimationFrame(() => { lazyLayoutFrame = 0; layout(); });
-          if (state.current === item) details();
         }
       }, { once: true });
     }
@@ -556,23 +554,23 @@ function taskCounts() {
 
 /* ── Chrome / desk status ─────────────────────────────────── */
 function updateChrome() {
-  const providers = Object.values(serverEngine.providers || {});
-  const actual = providers.includes('TensorRT') ? 'TensorRT' : providers.includes('CUDA') ? 'CUDA' : providers.length ? 'CPU' : '';
-  const busyEngine = !!(serverEngine.warming || serverEngine.upgrading);
-  const label = engineCaption(serverEngine, actual);
+  const health = engineHealth(serverEngine);
+  const busyEngine = !!(serverEngine.warming || serverEngine.upgrading || serverEngine.downloading);
+  const label = engineCaption(serverEngine);
   $('engineLabel').textContent = label;
-  $('engineBtn').classList.toggle('gpu', !busyEngine && (actual === 'TensorRT' || actual === 'CUDA'));
+  $('engineBtn').classList.toggle('gpu', !busyEngine && (health === 'trt' || health === 'cuda'));
+  $('engineBtn').classList.toggle('warn', !busyEngine && health === 'degraded');
   $('engineBtn').classList.toggle('busy', busyEngine);
   $('engineBtn').title = engineDetails(serverEngine);
 
   $('networkBtn').title = isHost ? '局域网配对' : '退出局域网配对';
   $('syncMeta').textContent = currentImport.running ? `整理中 · ${(currentImport.done || 0).toLocaleString('zh-CN')} 张` : `共 ${state.items.length.toLocaleString('zh-CN')} 件`;
-  $('warnBar').hidden = true;
   $('engineStatus').style.whiteSpace='pre-line';
   $('engineStatus').textContent=engineDetails(serverEngine);
   updateEngineProgress($('engineProgressWrap'), $('engineProgressText'), serverEngine);
   const modalBusy = !isHost || !!job.running || busyEngine;
   renderEngineCards($('engineCards'), serverEngine, modalBusy, applyEngineMode);
+  renderEngineModels($('engineModels'), serverEngine, { isHost, busy: modalBusy, onDownload: downloadGpuModels });
   updateJobUI();
 }
 function updateJobUI() {
@@ -623,19 +621,14 @@ function updateJobUI() {
   $('rescanBtn').disabled = running || importing;
   $('forceBtn').disabled = running || warming;
   const errors = [...(currentImport.errors || []), ...(job.errors || [])];
-  $('warnBar').hidden = errors.length === 0;
-  $('warnBar').textContent = errors.length ? `${errors.length} 项失败 · ${errors[0]}` : '';
+  const engWarn = engineWarningSummary(serverEngine);
+  const warnText = errors.length ? `${errors.length} 项失败 · ${errors[0]}` : engWarn;
+  $('warnBar').hidden = !warnText;
+  $('warnBar').textContent = warnText;
   updateTimings();
 }
 function updateTimings() {
-  const el = $('timingText');
-  const t = job.timings || {};
-  const labels = { load: '加载', detect: '定位', decode: '解码', segment: '分割', classify: '评价', write: '写入' };
-  const parts = Object.entries(labels)
-    .filter(([k]) => t[k] != null && (t[k] > 0 || !['load', 'decode', 'classify'].includes(k)))
-    .map(([k, l]) => `${l} ${Math.round(t[k])}ms`);
-  el.textContent = parts.join(' · ');
-  el.hidden = !parts.length;
+  showTimings('timingText');
 }
 
 /* ── Live automatic detection queue ───────────────────────── */
@@ -834,15 +827,19 @@ function setMode(mode) {
 function fitScale() {
   const item = state.current;
   if (!item) return 1;
-  const iw = item.w || $('viewerImg').naturalWidth || 1200;
-  const ih = item.h || $('viewerImg').naturalHeight || 900;
+  const img = $('viewerImg');
+  const loaded = img.complete && img.dataset.id === String(item.id) && img.naturalWidth && img.naturalHeight;
+  const iw = (loaded ? img.naturalWidth : item.w) || 1200;
+  const ih = (loaded ? img.naturalHeight : item.h) || (item._thumbRatio ? Math.round(iw * item._thumbRatio) : 900);
   return Math.min(window.innerWidth / Math.max(1, iw), Math.max(100, window.innerHeight - 150) / Math.max(1, ih));
 }
 function drawTransform() {
   const item = state.current;
   if (!item) return;
-  const iw = item.w || $('viewerImg').naturalWidth || 1200;
-  const ih = item.h || $('viewerImg').naturalHeight || 900;
+  const img = $('viewerImg');
+  const loaded = img.complete && img.dataset.id === String(item.id) && img.naturalWidth && img.naturalHeight;
+  const iw = (loaded ? img.naturalWidth : item.w) || 1200;
+  const ih = (loaded ? img.naturalHeight : item.h) || (item._thumbRatio ? Math.round(iw * item._thumbRatio) : 900);
   const w = scale * iw, h = scale * ih;
   dx = Math.max(32 - w, Math.min(dx, window.innerWidth - 32));
   dy = Math.max(32 - h, Math.min(dy, window.innerHeight - 32));
@@ -856,8 +853,10 @@ function drawTransform() {
 function fit() {
   const item = state.current;
   if (!item) return;
-  const iw = item.w || $('viewerImg').naturalWidth || 1200;
-  const ih = item.h || $('viewerImg').naturalHeight || 900;
+  const img = $('viewerImg');
+  const loaded = img.complete && img.dataset.id === String(item.id) && img.naturalWidth && img.naturalHeight;
+  const iw = (loaded ? img.naturalWidth : item.w) || 1200;
+  const ih = (loaded ? img.naturalHeight : item.h) || (item._thumbRatio ? Math.round(iw * item._thumbRatio) : 900);
   scale = fitScale();
   dx = (window.innerWidth - scale * iw) / 2;
   dy = (window.innerHeight - scale * ih) / 2;
@@ -882,16 +881,24 @@ function openViewer(mode = 'none') {
   $('lbPlate').textContent = 'PLATE ' + pad4(idx >= 0 ? idx + 1 : 0);
   $('lbTitle').textContent = item.name;
   $('lbCounter').textContent = idx >= 0 ? `第 ${idx + 1} / ${state.shown.length.toLocaleString('zh-CN')} 件` : '';
-  $('viewerImg').onload = () => {
-    if (state.current === item && $('viewerImg').naturalWidth && $('viewerImg').naturalHeight) {
-      const hadDims = !!(item.w && item.h);
-      item.w = $('viewerImg').naturalWidth;
-      item.h = $('viewerImg').naturalHeight;
-      if (!hadDims) { fit(); setMode(viewerMode); details(); }
+  const img = $('viewerImg');
+  const nextSrc = asset(item, 'original');
+  img.onload = () => {
+    if (state.current === item && img.naturalWidth && img.naturalHeight) {
+      const changed = item.w !== img.naturalWidth || item.h !== img.naturalHeight;
+      item.w = img.naturalWidth;
+      item.h = img.naturalHeight;
+      fit();
+      setMode(viewerMode);
+      if (changed) details();
     }
   };
-  $('viewerImg').src = asset(item, 'original');
-  $('viewerImg').alt = item.name;
+  if (img.dataset.id !== String(item.id)) {
+    img.removeAttribute('src');
+    img.dataset.id = String(item.id);
+  }
+  img.src = nextSrc;
+  img.alt = item.name;
   setMode(mode || 'none');
   heart();
   syncLbStars();
@@ -1028,6 +1035,16 @@ async function applyEngineMode(mode) {
   try {
     await send('/api/engine', { mode, warm: true, reload: true });
     toast(mode === 'trt' ? '正在编译极速引擎，期间可正常浏览' : mode === 'cuda' ? '正在开启显卡加速…' : '已切换为标准模式');
+    await load();
+  } catch (e) {
+    $('engineStatus').textContent = e.message;
+  }
+}
+async function downloadGpuModels() {
+  if (!isHost) return;
+  try {
+    await send('/api/download-gpu-models', {});
+    toast('已开始下载缺失的 GPU 模型…');
     await load();
   } catch (e) {
     $('engineStatus').textContent = e.message;

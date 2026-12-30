@@ -23,12 +23,13 @@ function updatePanel(){
  const loading=currentImport.running;
  const warming=!!serverEngine.warming;
  const upgrading=!!serverEngine.upgrading;
- const gpu=Object.values(serverEngine.providers||{});
- const actual=gpu.includes('TensorRT')?'TensorRT':gpu.includes('CUDA')?'CUDA':gpu.length?'CPU':'';
- const busyEngine=warming||upgrading;
- $('engineInfo').innerHTML=(busyEngine?'<i class="engine-spin"></i>':'')+engineCaption(serverEngine,actual);
+ const downloading=!!serverEngine.downloading;
+ const health=engineHealth(serverEngine);
+ const busyEngine=warming||upgrading||downloading;
+ $('engineInfo').innerHTML=(busyEngine?'<i class="engine-spin"></i>':'')+engineCaption(serverEngine);
  $('engineInfo').title=engineDetails(serverEngine);
- $('engineInfo').classList.toggle('gpu',!busyEngine&&(actual==='TensorRT'||actual==='CUDA'));
+ $('engineInfo').classList.toggle('gpu',!busyEngine&&(health==='trt'||health==='cuda'));
+ $('engineInfo').classList.toggle('warn',!busyEngine&&health==='degraded');
  $('engineInfo').classList.toggle('busy',busyEngine);
  $('networkBtn').textContent=isHost?'局域网':'退出配对';
  $('importInfo').textContent=loading?'整理中 · '+currentImport.done+' 张':'共 '+items.length+' 张';
@@ -49,7 +50,9 @@ function updatePanel(){
  $('pauseJob').textContent=job.paused?'继续':'暂停';
  $('rescan').disabled=job.running||loading;
  const errors=[...currentImport.errors,...job.errors];
- $('warn').hidden=!errors.length;$('warn').textContent=errors.length+' 项失败 · '+(errors[0]??'');
+ const engWarn=engineWarningSummary(serverEngine);
+ const warnText=errors.length?(errors.length+' 项失败 · '+(errors[0]??'')):engWarn;
+ $('warn').hidden=!warnText;$('warn').textContent=warnText;
  $('force').disabled=job.running||warming;
  $('segPage').disabled=job.running||warming||!pageItems.some(i=>!i.quick&&i.feet.length);
  $('segAll').disabled=job.running||warming||!galleryIndex.counts[navs.length+1];
@@ -59,7 +62,9 @@ function updatePanel(){
  $('deviceStatus').style.whiteSpace='pre-line';
  $('deviceStatus').textContent=engineDetails(serverEngine);
  updateEngineProgress($('engineProgressWrap'),$('engineProgressText'),serverEngine);
- renderEngineCards($('engineCards'),serverEngine,!isHost||job.running||busyEngine,applyEngineMode);
+ const modalBusy=!isHost||job.running||busyEngine;
+ renderEngineCards($('engineCards'),serverEngine,modalBusy,applyEngineMode);
+ renderEngineModels($('engineModels'),serverEngine,{isHost,busy:modalBusy,onDownload:downloadGpuModels});
 }
 async function load(){
  const id=++loadId;
@@ -127,6 +132,14 @@ async function applyEngineMode(mode){
  try{
   await send('/api/engine',{mode,warm:true,reload:true});
   toast(mode==='trt'?'正在编译极速引擎，期间可正常浏览':mode==='cuda'?'正在开启显卡加速…':'已切换为标准模式');
+  await load();
+ }catch(e){$('deviceStatus').textContent=e.message}
+}
+async function downloadGpuModels(){
+ if(!isHost)return;
+ try{
+  await send('/api/download-gpu-models',{});
+  toast('已开始下载缺失的 GPU 模型…');
   await load();
  }catch(e){$('deviceStatus').textContent=e.message}
 }

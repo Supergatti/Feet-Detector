@@ -30,7 +30,17 @@ def clean(mask, refine):
 class Segmenter:
     def __init__(self):
         from vision import model, accelerator, MODELS
-        self.encode = model('vision_encoder' if accelerator.BACKEND!='cpu' and (MODELS/'vision_encoder.onnx').exists() else 'vision_encoder_quantized')
+        has_gpu_encoder = (MODELS/'vision_encoder.onnx').exists()
+        if accelerator.BACKEND != 'cpu' and has_gpu_encoder:
+            accelerator.providers.pop('vision_encoder_quantized', None)
+            accelerator.warnings.pop('vision_encoder_quantized', None)
+            self.encode = model('vision_encoder')
+        else:
+            self.encode = model('vision_encoder_quantized')
+            if accelerator.BACKEND != 'cpu' and not has_gpu_encoder:
+                accelerator.warnings['vision_encoder_quantized'] = (
+                    '缺少 GPU 模型文件 models/vision_encoder.onnx，精细分割已降级为 CPU 量化版'
+                )
         self.decode = model('prompt_encoder_mask_decoder')
 
     def __call__(self, im, feet, check=lambda: None):
@@ -176,11 +186,17 @@ class Segmenter:
             local = z[left[1]:right[1], left[0]:right[0]]
             # Respect partial final stride at the right/bottom edge of the unpadded image.
             shape = np.maximum(1, np.rint((right-left)*4/scale).astype(int))
-            mask = (cv2.resize(local, tuple(shape)) > 0).astype(np.uint8)
-            stop = np.minimum(stop, start + mask.shape[::-1])
-            dx, dy = stop - start
+            dx, dy = np.minimum(end - start, shape)
+            stop = start + np.array([dx, dy])
             foot['mask_box'] = [int(n) for n in (*start, *stop)]
-            yield clean(mask[:dy,:dx], best < 85)
+            if max(dx, dy) > 640:
+                s = 640.0 / max(dx, dy)
+                ww, wh_work = max(1, int(round(dx * s))), max(1, int(round(dy * s)))
+                small = clean((cv2.resize(local, (ww, wh_work)) > 0).astype(np.uint8), best < 85)
+                yield (cv2.resize(small * 255, (int(dx), int(dy)), interpolation=cv2.INTER_LINEAR) >= 128).astype(np.uint8)
+            else:
+                mask = (cv2.resize(local, tuple(shape)) > 0).astype(np.uint8)
+                yield clean(mask[:dy,:dx], best < 85)
 
 
 _BIT_COUNTS = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)
@@ -215,6 +231,7 @@ def segment_feet(segmenter, im, feet, output, check=lambda: None, timings=None):
     from vision import sharpness
     from studio_scoring import surface_variants
     check()
+    total_started = time.monotonic()
     union = PackedUnion(im.size)
     measured = 0.
     for f in feet:
@@ -243,8 +260,15 @@ def segment_feet(segmenter, im, feet, output, check=lambda: None, timings=None):
     began = time.monotonic()
     if area:
         union.save(output)
+    png_ms = round((time.monotonic()-began)*1000)
+    measure_ms = round(measured*1000)
     if timings is not None:
-        timings.update(measure=round(measured*1000),png=round((time.monotonic()-began)*1000))
+        total_ms = round((time.monotonic()-total_started)*1000)
+        timings.update(
+            seg_infer=max(0, total_ms - measure_ms - png_ms),
+            measure=measure_ms,
+            png=png_ms,
+        )
     return dict(status='待确认' if all(f.get('uncertain') or not f['pixels'] for f in feet) else '已检出',
                 feet=feet, pixels=area or None, percent=round(area*100/(im.width*im.height),4) if area else None,
                 segmented=True, mask_version=str(time.time_ns()))

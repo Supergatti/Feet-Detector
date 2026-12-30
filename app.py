@@ -89,6 +89,10 @@ upgrade_error = None
 _upgrade_thread = None
 _upgrade_generation = 0
 _upgrade_guard = threading.Lock()
+downloading_models = False
+download_status = ''
+download_error = None
+_download_guard = threading.Lock()
 with db() as c:
     saved_engine=c.execute("SELECT value FROM settings WHERE key='engine'").fetchone()
     if saved_engine and saved_engine[0] in ('cpu','cuda','trt') and 'FEET_BACKEND' not in os.environ:
@@ -300,7 +304,49 @@ def _upgrade_to_trt(model,generation,serve_backend='cpu'):
             model.__dict__['foot_yolo']=candidate
             accelerator.BACKEND='trt'
             accelerator.providers[candidate.net.name]=candidate.net.provider
+            if candidate.net.warning:
+                accelerator.warnings[candidate.net.name]=candidate.net.warning
+            else:
+                accelerator.warnings.pop(candidate.net.name,None)
         del old
+        # Upgrade pose models loaded during the temporary CPU phase to CUDA GPU.
+        old_pose = model.__dict__.get('pose')
+        if old_pose is not None and (
+            old_pose.yolo.provider not in ('CUDA','TensorRT')
+            or old_pose.rtm.provider not in ('CUDA','TensorRT')
+        ):
+            from pose import Pose
+            with engine_step('正在将姿态识别切换至显卡（CUDA）', background=True):
+                new_pose = Pose(backend='cuda', register=False)
+                new_pose.warmup()
+            with model._pose_lock:
+                if (generation==_upgrade_generation and engine['mode']=='trt'
+                        and analyzer is model and upgrading):
+                    new_pose.yolo.register = True
+                    new_pose.rtm.register = True
+                    old_pose = model.__dict__.get('pose')
+                    model.__dict__['pose'] = new_pose
+                    for net in (new_pose.yolo, new_pose.rtm):
+                        accelerator.providers[net.name] = net.provider
+                        if net.warning:
+                            accelerator.warnings[net.name] = net.warning
+                        else:
+                            accelerator.warnings.pop(net.name, None)
+            del old_pose
+        # Drop any CPU-loaded segmenter from the temporary CPU phase so the next
+        # segmentation loads cleanly on CUDA GPU.
+        with model._segment_lock:
+            old_seg = model.__dict__.get('segment')
+            if old_seg is not None and (
+                old_seg.encode.provider not in ('CUDA','TensorRT')
+                or old_seg.decode.provider not in ('CUDA','TensorRT')
+                or old_seg.encode.name == 'vision_encoder_quantized'
+            ):
+                model.__dict__.pop('segment', None)
+                for seg_key in ('vision_encoder_quantized', 'prompt_encoder_mask_decoder'):
+                    if accelerator.providers.get(seg_key) == 'CPU':
+                        accelerator.providers.pop(seg_key, None)
+                del old_seg
         print(f'[trt] YOLO 后台加载完成 · {round((time.monotonic()-started)*1000)} ms',flush=True)
     except Exception as exc:
         upgrade_error=f'{type(exc).__name__}: {exc}'
@@ -344,12 +390,114 @@ def warm_async():
     return True
 
 
+def _missing_gpu_models_fast():
+    module = sys.modules.get('accelerator')
+    if module and hasattr(module, 'missing_gpu_models'):
+        return module.missing_gpu_models()
+    if not (BASE / 'models' / 'vision_encoder.onnx').is_file():
+        return [{
+            'file': 'vision_encoder.onnx',
+            'model': 'vision_encoder',
+            'label': '精细轮廓编码器 (SlimSAM GPU)',
+        }]
+    return []
+
+
+def _download_gpu_models_worker():
+    global downloading_models, download_status, download_error
+    import urllib.request
+    import accelerator
+    try:
+        missing = accelerator.missing_gpu_models()
+        for idx, item in enumerate(missing, 1):
+            info = accelerator.GPU_MODEL_FILES[item['file']]
+            target = accelerator.MODELS / info['file']
+            temp = target.with_suffix(target.suffix + '.part')
+            last_exc = None
+            for url in info['urls']:
+                try:
+                    host = 'HuggingFace' if 'huggingface.co' in url else '镜像源'
+                    download_status = f'正在从 {host} 下载 {info["file"]} ({idx}/{len(missing)})…'
+                    req = urllib.request.Request(url, headers={'User-Agent': 'Feet-Detector/2.1'})
+                    with urllib.request.urlopen(req, timeout=30) as resp, temp.open('wb') as out:
+                        total = int(resp.headers.get('Content-Length') or 0)
+                        got = 0
+                        while True:
+                            chunk = resp.read(256 * 1024)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            got += len(chunk)
+                            if total > 0:
+                                pct = min(99, round(got * 100 / total))
+                                download_status = f'正在下载 {info["file"]} · {pct}% ({got // (1024*1024)}/{total // (1024*1024)} MB)'
+                            else:
+                                download_status = f'正在下载 {info["file"]} · {got // (1024*1024)} MB'
+                    if temp.stat().st_size < 1024 * 1024:
+                        raise RuntimeError('下载的文件不完整')
+                    temp.replace(target)
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    temp.unlink(missing_ok=True)
+            if last_exc is not None:
+                raise RuntimeError(f'{info["file"]} 下载失败：{last_exc}')
+        # Drop any CPU-quantized segmenter so the next run picks up the GPU encoder.
+        if analyzer is not None:
+            with analyzer._segment_lock:
+                old_seg = analyzer.__dict__.get('segment')
+                if old_seg is not None and old_seg.encode.name == 'vision_encoder_quantized':
+                    analyzer.__dict__.pop('segment', None)
+                    accelerator.providers.pop('vision_encoder_quantized', None)
+        accelerator.warnings.pop('vision_encoder_quantized', None)
+        download_status = ''
+        download_error = None
+    except Exception as exc:
+        download_error = str(exc)
+        download_status = ''
+    finally:
+        with _download_guard:
+            downloading_models = False
+
+
 def engine_state():
     module=sys.modules.get('accelerator')
-    return dict(engine,providers=dict(getattr(module,'providers',{})) if module else {},
-                fallback=list(getattr(module,'warnings',{})) if module else [],warming=warming,
-                warm_ms=warm_ms,warm_errors=list(warm_errors),upgrading=upgrading,
-                upgrade_ms=upgrade_ms,upgrade_error=upgrade_error)
+    provs=dict(getattr(module,'providers',{})) if module else {}
+    reasons=dict(getattr(module,'warnings',{})) if module else {}
+    missing=_missing_gpu_models_fast()
+    core_set=set(getattr(module,'CORE_MODELS',(
+        'footyolo','foot','yolox','rtmw-dw-x-l',
+        'vision_encoder','vision_encoder_sliced','vision_encoder_quantized',
+        'prompt_encoder_mask_decoder',
+    )))
+    mode=engine.get('mode','cpu')
+    degraded=[]
+    if mode!='cpu':
+        for name,prov in provs.items():
+            if name in core_set and (prov=='CPU' or name=='vision_encoder_quantized'):
+                degraded.append(name)
+        if mode=='trt' and 'footyolo' in provs and provs['footyolo']!='TensorRT' and not upgrading:
+            if 'footyolo' not in degraded:
+                degraded.append('footyolo')
+    if warming or upgrading or downloading_models:
+        health='busy'
+    elif mode=='cpu':
+        health='cpu'
+    elif degraded or upgrade_error or warm_errors or missing or any(k in core_set for k in reasons):
+        health='degraded'
+    elif mode=='trt' and provs.get('footyolo')=='TensorRT':
+        health='trt'
+    elif any(provs.get(k) in ('CUDA','TensorRT') for k in core_set):
+        health='cuda'
+    else:
+        health='idle'
+    return dict(engine,providers=provs,fallback=list(reasons),reasons=reasons,
+                missing_gpu_models=missing,degraded_models=degraded,health=health,
+                warming=warming,warm_ms=warm_ms,warm_errors=list(warm_errors),
+                upgrading=upgrading,upgrade_ms=upgrade_ms,upgrade_error=upgrade_error,
+                downloading=downloading_models,download_status=download_status,
+                download_error=download_error)
 
 
 def check():
@@ -778,6 +926,27 @@ def switch_known():
     return jsonify(root=str(ROOT))
 
 
+@app.post('/api/download-gpu-models')
+def download_gpu_models():
+    global downloading_models, download_status, download_error
+    if not networking.local(): abort(403)
+    with lock:
+        if state['running'] or warming or upgrading:
+            return jsonify(error='请等当前任务或引擎切换完成后再下载模型'),409
+        with _download_guard:
+            if downloading_models:
+                return jsonify(engine_state())
+            if not _missing_gpu_models_fast():
+                download_error=None
+                download_status=''
+                return jsonify(engine_state())
+            downloading_models=True
+            download_error=None
+            download_status='准备下载缺失的 GPU 模型…'
+            threading.Thread(target=_download_gpu_models_worker,daemon=True,name='gpu-model-download').start()
+    return jsonify(engine_state())
+
+
 @app.post('/api/engine')
 def set_engine():
     global analyzer,upgrade_error,upgrade_ms,warm_ms,warm_errors
@@ -785,8 +954,8 @@ def set_engine():
     mode=request.json.get('mode')
     if mode not in ('cpu','cuda','trt'): abort(400)
     with lock:
-        if state['running'] or warming or upgrading:
-            return jsonify(error='请等当前任务、预热或 TensorRT 后台加载结束'),409
+        if state['running'] or warming or upgrading or downloading_models:
+            return jsonify(error='请等当前任务、预热、下载或 TensorRT 后台加载结束'),409
         if mode!=engine['mode'] or request.json.get('reload'):
             with model_lock:
                 analyzer=None

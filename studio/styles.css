@@ -633,7 +633,7 @@ select option { background: #14171d; color: #e6e3ec; }
 .lightbox-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; }
 .lightbox-stage:active { cursor: grabbing; }
 .lightbox-canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
-#fullImg { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+#fullImg { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; pointer-events: none; }
 #overlays { position: absolute; inset: 0; pointer-events: none; }
 .lightbox-topbar { position: absolute; top: 0; left: 0; right: 0; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 22px; background: linear-gradient(180deg, rgba(4, 5, 8, 0.86), transparent); pointer-events: none; }
 .lightbox-topbar > * { pointer-events: auto; }
@@ -806,6 +806,27 @@ dialog.studio-modal[open] { animation: modalIn 0.18s ease-out; }
 /* Unified product acceleration cards + live progress spinner */
 .engine-pill.busy { border-color: rgba(255, 203, 113, 0.45); color: #ffd992; background: rgba(255, 203, 113, 0.1); }
 .engine-pill.busy .pulse-dot { background: transparent; border: 2px solid #ffd992; border-top-color: transparent; animation: engineSpin 0.75s linear infinite; box-shadow: none; }
+.engine-pill.warn { border-color: rgba(248, 113, 113, 0.5); color: #fca5a5; background: rgba(248, 113, 113, 0.12); }
+.engine-pill.warn .pulse-dot { background: #f87171; box-shadow: 0 0 8px rgba(248, 113, 113, 0.7); }
+.engine-models { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.engine-models-head { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: #b7c0d0; margin-bottom: 8px; }
+.engine-models-head small { color: #848d9f; font-size: 11px; }
+.engine-model-list { display: grid; gap: 6px; }
+.engine-model-row { padding: 8px 10px; border-radius: 10px; background: #10131a; border: 1px solid rgba(255, 255, 255, 0.07); }
+.engine-model-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.engine-model-name { color: #e8ecf4; }
+.engine-model-badge { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+.engine-model-badge.is-trt { background: rgba(74, 242, 200, 0.18); color: #6df7d4; }
+.engine-model-badge.is-cuda { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+.engine-model-badge.is-cpu { background: rgba(255, 255, 255, 0.08); color: #aeb6c8; }
+.engine-model-badge.is-warn { background: rgba(248, 113, 113, 0.2); color: #fca5a5; }
+.engine-model-reason { margin-top: 4px; font-size: 11px; line-height: 1.45; color: #fca5a5; word-break: break-word; }
+.engine-model-empty { font-size: 11.5px; color: #848d9f; padding: 6px 0; }
+.engine-missing-box { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.35); display: grid; gap: 6px; }
+.engine-missing-title { font-size: 12px; font-weight: 600; color: #fca5a5; }
+.engine-missing-files { font-size: 11px; line-height: 1.5; color: #e5d2d2; word-break: break-all; }
+.engine-dl-btn { justify-self: start; padding: 6px 12px; border-radius: 8px; background: #ef4444; color: #fff; border: 0; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.engine-dl-btn:disabled { opacity: 0.55; cursor: default; }
 .engine-spin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: engineSpin 0.75s linear infinite; vertical-align: -2px; margin-right: 5px; }
 .engine-progress { margin: 12px 0 14px; padding: 11px 12px; border-radius: 12px; background: rgba(74, 242, 200, 0.08); border: 1px solid rgba(74, 242, 200, 0.24); }
 .engine-progress-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #7af5d6; font-weight: 550; margin-bottom: 8px; }

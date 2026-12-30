@@ -337,7 +337,7 @@ function layout() {
     let c;
     if (state.flow) c = colY.indexOf(Math.min(...colY));
     else c = n % cols;
-    const rawRatio = (item.w && item.h) ? (item.h / item.w) : 1.27;
+    const rawRatio = (item.w && item.h) ? (item.h / item.w) : (item._thumbRatio || 1.27);
     const ratio = state.flow ? Math.max(0.28, Math.min(3.2, rawRatio)) : 1.27;
     const h = Math.max(110, Math.round(cw * ratio));
     const y = colY[c];
@@ -391,11 +391,9 @@ function paint(force = false) {
     el.querySelector('.fav-btn').addEventListener('click', (ev) => { ev.stopPropagation(); updateItem(item, { fav: item.fav ? 0 : 1 }); });
     if (!item.w || !item.h) {
       el.querySelector('img').addEventListener('load', function onThumbLoad() {
-        if ((!item.w || !item.h) && this.naturalWidth && this.naturalHeight) {
-          item.w = this.naturalWidth;
-          item.h = this.naturalHeight;
+        if (this.naturalWidth && this.naturalHeight) {
+          item._thumbRatio = this.naturalHeight / this.naturalWidth;
           if (state.flow && !lazyLayoutFrame) lazyLayoutFrame = requestAnimationFrame(() => { lazyLayoutFrame = 0; layout(); });
-          if (state.current === item) details();
         }
       }, { once: true });
     }
@@ -598,25 +596,25 @@ function taskCounts() {
 
 /* ── Header / job capsule / modals state ──────────────────── */
 function updateChrome() {
-  const providers = Object.values(serverEngine.providers || {});
-  const actual = providers.includes('TensorRT') ? 'TensorRT' : providers.includes('CUDA') ? 'CUDA' : providers.length ? 'CPU' : '';
-  const busyEngine = !!(serverEngine.warming || serverEngine.upgrading);
-  const label = engineCaption(serverEngine, actual);
+  const health = engineHealth(serverEngine);
+  const busyEngine = !!(serverEngine.warming || serverEngine.upgrading || serverEngine.downloading);
+  const label = engineCaption(serverEngine);
   $('engineLabel').textContent = label;
-  $('engineBtn').classList.toggle('gpu', !busyEngine && (actual === 'TensorRT' || actual === 'CUDA'));
+  $('engineBtn').classList.toggle('gpu', !busyEngine && (health === 'trt' || health === 'cuda'));
+  $('engineBtn').classList.toggle('warn', !busyEngine && health === 'degraded');
   $('engineBtn').classList.toggle('busy', busyEngine);
   $('engineBtn').title = engineDetails(serverEngine);
 
   $('networkLabel').textContent = isHost ? '局域网' : '退出配对';
   $('networkBtn').title = isHost ? '局域网加密配对访问' : '退出当前局域网配对';
   $('importMeta').textContent = currentImport.running ? `正在整理 · ${currentImport.done || 0} 张` : `共 ${state.items.length} 张`;
-  $('warnBanner').hidden = true;
 
   $('deviceStatus').style.whiteSpace='pre-line';
   $('deviceStatus').textContent=engineDetails(serverEngine);
   updateEngineProgress($('engineProgressWrap'), $('engineProgressText'), serverEngine);
   const modalBusy = !isHost || !!job.running || busyEngine;
   renderEngineCards($('engineCards'), serverEngine, modalBusy, applyEngineMode);
+  renderEngineModels($('engineModels'), serverEngine, { isHost, busy: modalBusy, onDownload: downloadGpuModels });
 
   updateJobUI();
 }
@@ -672,8 +670,10 @@ function updateJobUI() {
   $('rescanBtn').disabled = running || importing;
   $('forceBtn').disabled = running || warming;
   const errors = [...(currentImport.errors || []), ...(job.errors || [])];
-  $('warnBanner').hidden = errors.length === 0;
-  $('warnBanner').textContent = errors.length ? `${errors.length} 项失败 · ${errors[0]}` : '';
+  const engWarn = engineWarningSummary(serverEngine);
+  const warnText = errors.length ? `${errors.length} 项失败 · ${errors[0]}` : engWarn;
+  $('warnBanner').hidden = !warnText;
+  $('warnBanner').textContent = warnText;
 }
 
 /* ── Loading & polling ─────────────────────────────────────── */
@@ -842,15 +842,19 @@ function setMode(mode) {
 function fitScale() {
   const item = state.current;
   if (!item) return 1;
-  const iw = item.w || $('fullImg').naturalWidth || 1200;
-  const ih = item.h || $('fullImg').naturalHeight || 900;
+  const img = $('fullImg');
+  const loaded = img.complete && img.dataset.id === String(item.id) && img.naturalWidth && img.naturalHeight;
+  const iw = (loaded ? img.naturalWidth : item.w) || 1200;
+  const ih = (loaded ? img.naturalHeight : item.h) || (item._thumbRatio ? Math.round(iw * item._thumbRatio) : 900);
   return Math.min(window.innerWidth / Math.max(1, iw), Math.max(100, window.innerHeight - 150) / Math.max(1, ih));
 }
 function drawTransform() {
   const item = state.current;
   if (!item) return;
-  const iw = item.w || $('fullImg').naturalWidth || 1200;
-  const ih = item.h || $('fullImg').naturalHeight || 900;
+  const img = $('fullImg');
+  const loaded = img.complete && img.dataset.id === String(item.id) && img.naturalWidth && img.naturalHeight;
+  const iw = (loaded ? img.naturalWidth : item.w) || 1200;
+  const ih = (loaded ? img.naturalHeight : item.h) || (item._thumbRatio ? Math.round(iw * item._thumbRatio) : 900);
   const w = scale * iw, h = scale * ih;
   dx = Math.max(32 - w, Math.min(dx, window.innerWidth - 32));
   dy = Math.max(32 - h, Math.min(dy, window.innerHeight - 32));
@@ -864,8 +868,10 @@ function drawTransform() {
 function fit() {
   const item = state.current;
   if (!item) return;
-  const iw = item.w || $('fullImg').naturalWidth || 1200;
-  const ih = item.h || $('fullImg').naturalHeight || 900;
+  const img = $('fullImg');
+  const loaded = img.complete && img.dataset.id === String(item.id) && img.naturalWidth && img.naturalHeight;
+  const iw = (loaded ? img.naturalWidth : item.w) || 1200;
+  const ih = (loaded ? img.naturalHeight : item.h) || (item._thumbRatio ? Math.round(iw * item._thumbRatio) : 900);
   scale = fitScale();
   dx = (window.innerWidth - scale * iw) / 2;
   dy = (window.innerHeight - scale * ih) / 2;
@@ -890,16 +896,24 @@ function openViewer(mode = 'none') {
   $('lbTitle').textContent = item.name;
   const idx = state.shown.findIndex((x) => x.id === item.id);
   $('lbPos').textContent = `${idx >= 0 ? idx + 1 : '—'} / ${state.shown.length}`;
-  $('fullImg').onload = () => {
-    if (state.current === item && $('fullImg').naturalWidth && $('fullImg').naturalHeight) {
-      const hadDims = !!(item.w && item.h);
-      item.w = $('fullImg').naturalWidth;
-      item.h = $('fullImg').naturalHeight;
-      if (!hadDims) { fit(); setMode(viewerMode); details(); }
+  const img = $('fullImg');
+  const nextSrc = asset(item, 'original');
+  img.onload = () => {
+    if (state.current === item && img.naturalWidth && img.naturalHeight) {
+      const changed = item.w !== img.naturalWidth || item.h !== img.naturalHeight;
+      item.w = img.naturalWidth;
+      item.h = img.naturalHeight;
+      fit();
+      setMode(viewerMode);
+      if (changed) details();
     }
   };
-  $('fullImg').src = asset(item, 'original');
-  $('fullImg').alt = item.name;
+  if (img.dataset.id !== String(item.id)) {
+    img.removeAttribute('src');
+    img.dataset.id = String(item.id);
+  }
+  img.src = nextSrc;
+  img.alt = item.name;
   setMode(mode || 'none');
   heart();
   syncLbStars();
@@ -1047,6 +1061,16 @@ async function applyEngineMode(mode) {
   try {
     await send('/api/engine', { mode, warm: true, reload: true });
     toast(mode === 'trt' ? '正在编译极速引擎，期间可正常浏览图片' : mode === 'cuda' ? '正在开启显卡加速…' : '已切换为标准模式');
+    await load();
+  } catch (e) {
+    $('deviceStatus').textContent = e.message;
+  }
+}
+async function downloadGpuModels() {
+  if (!isHost) return;
+  try {
+    await send('/api/download-gpu-models', {});
+    toast('已开始下载缺失的 GPU 模型…');
     await load();
   } catch (e) {
     $('deviceStatus').textContent = e.message;

@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-QUICK_VERSION = 'foot-yolov8x-512-50-pose-v2'
+QUICK_VERSION = 'foot-yolov8x-512-50-pose-v3'
 
 
 def quick_job(core, page):

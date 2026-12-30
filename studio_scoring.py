@@ -22,6 +22,13 @@ def surface_variants(rgb_crop, mask_u8, variants=("", "丝袜")):
     """Share erosion, Lab conversion and brightness percentiles between wear variants."""
     if rgb_crop.size < 120:
         return [{} for _ in variants]
+    h, w = rgb_crop.shape[:2]
+    if max(h, w) > 512:
+        s = 512.0 / max(h, w)
+        nw, nh = max(16, int(round(w * s))), max(16, int(round(h * s)))
+        rgb_crop = cv2.resize(rgb_crop, (nw, nh), interpolation=cv2.INTER_AREA)
+        if mask_u8 is not None and mask_u8.shape[:2] == (h, w):
+            mask_u8 = cv2.resize(mask_u8.astype(np.uint8, copy=False), (nw, nh), interpolation=cv2.INTER_NEAREST)
     if mask_u8 is not None and mask_u8.shape[:2] == rgb_crop.shape[:2] and int(np.count_nonzero(mask_u8)) >= 48:
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         eroded = cv2.erode(mask_u8.astype(np.uint8,copy=False), kernel)
