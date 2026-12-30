@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Feet Detector · Atelier 美学图库工作台</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/studio/styles.css?v=58">
-<script defer src="/shared/live.js?v=58"></script>
-<script defer src="/studio/app.js?v=58"></script>
+  <link rel="stylesheet" href="/studio/styles.css?v=60">
+<script defer src="/shared/live.js?v=60"></script>
+<script defer src="/studio/app.js?v=60"></script>
 </head>
 <body>
   <!-- Top Studio Header -->
@@ -40,9 +40,9 @@
     </label>
 
     <div class="header-actions">
-      <button class="engine-pill" id="engineBtn" title="推理硬件加速设置">
+      <button class="engine-pill" id="engineBtn" title="切换显卡加速 / 极速引擎">
         <span class="pulse-dot"></span>
-        <span id="engineLabel">检测引擎</span>
+        <span id="engineLabel">⚡ 尝试显卡加速</span>
       </button>
       <button class="ghost-btn" id="rescanBtn" title="快速同步目录文件与缩略图（不启动 AI 检测）">
         <span data-icon="refresh"></span>
@@ -222,30 +222,29 @@
       </main>
 
     <!-- Right Inspector Sidebar -->
-    <aside class="sidebar-right" id="rightPane"><section class="fine-desk" aria-label="精细识别与分割">
-  <div class="fine-title"><strong>识别与分割</strong><span id="fineCount"></span></div>
+    <aside class="sidebar-right" id="rightPane"><section class="fine-desk" aria-label="智能识别">
+  <div class="fine-title"><strong>智能识别</strong><span id="fineCount"></span></div>
   <small id="fineReason" role="status" hidden></small>
-  <button type="button" id="quickAll" disabled>粗检全部</button>
-  <button type="button" id="finePage">精细识别并分割本页</button>
-  <div class="fine-pair"><button id="fineOne">仅当前图片</button><button id="fineAll" title="包含当前目录下所有未精检图片，包含隐藏图片">精检并分割全库</button></div>
-  <small>粗检未发现的图片也会复查，跳过已有精检结果。</small>
+  <button type="button" id="quickAll" disabled>快速扫描全库</button>
+  <button type="button" id="finePage">精修识别本页</button>
+  <div class="fine-pair"><button id="fineOne">精修此图</button><button id="fineAll">精修全库</button></div>
 </section>
 <!-- AI Detection Task Capsule -->
       <div class="task-capsule" id="jobBar">
         <div class="task-status">
           <span class="status-orb" id="jobOrb"></span>
-          <span id="jobStatusText">正在同步图库状态…</span>
+          <span id="jobStatusText">正在同步图库…</span>
         </div>
         <small id="inferenceTimes" style="font-size:11px;color:#b5b6c2" hidden></small>
-        <div class="task-controls" id="idleControls"><small class="secondary-label">评价与蒙版维护</small>
-          <select id="taskScopeSelect" class="scope-select" title="任务处理范围" aria-label="任务范围">
+        <div class="task-controls" id="idleControls"><small class="secondary-label">评分与轮廓</small>
+          <select id="taskScopeSelect" class="scope-select" title="处理范围" aria-label="处理范围">
             <option value="page">本页</option>
             <option value="all">全库</option>
           </select>
-          <span id="autoPage">本页自动粗检</span>
-          <button class="btn-secondary" id="resegmentBtn" title="仅重新分割已有检测框的图片，保留分类和手动评分">仅重新分割</button>
-          <button class="btn-secondary" id="evaluateBtn" title="评价：对已分割的图片用 CLIP 做穿着/视角/部位分类，并计算 CIE-Lab 美学打分">
-            <span id="evaluateLabel">评价</span>
+          <span id="autoPage">自动识别本页</span>
+          <button class="btn-secondary" id="resegmentBtn" title="重新提取脚部轮廓">重绘轮廓</button>
+          <button class="btn-secondary" id="evaluateBtn" title="自动识别穿着、部位并给出美学评分">
+            <span id="evaluateLabel">智能评分</span>
           </button>
         </div>
         <div class="task-controls" id="busyControls" hidden>
@@ -349,24 +348,16 @@
   <!-- Modal: Inference Engine -->
   <dialog class="studio-modal" id="deviceModal">
     <div class="modal-header">
-      <h2>本地硬件推理加速引擎</h2>
+      <h2>加速模式</h2>
       <button class="icon-btn modal-close" data-close="deviceModal"><span data-icon="close"></span></button>
     </div>
     <div class="modal-body">
       <p class="modal-status" id="deviceStatus"></p>
-      <label class="select-field">
-        <span>推理后端选择</span>
-        <select id="engineModeSelect">
-          <option value="cuda">NVIDIA CUDA · 显卡加速（推荐，稳定快速）</option>
-          <option value="trt">TensorRT FP16 · 极致加速（首次编译较慢，后续缓存）</option>
-          <option value="cpu">CPU 模式 · 零显存占用</option>
-        </select>
-      </label>
-      <p class="modal-desc" style="margin-top:10px">检测与分割模型在首次使用后常驻。评价默认使用 CPU 量化版 CLIP，避免反复加载检测模型。</p>
-      <div class="provider-table" id="providerList"></div>
-      <div class="modal-actions">
-        <button class="btn-primary full-width" id="applyEngineBtn">应用并预热模型</button>
+      <div class="engine-progress" id="engineProgressWrap" hidden>
+        <div class="engine-progress-head"><i class="engine-spin"></i><span id="engineProgressText">正在准备加速引擎…</span></div>
+        <div class="engine-progress-track"><i></i></div>
       </div>
+      <div class="engine-cards" id="engineCards"></div>
     </div>
   </dialog>
 

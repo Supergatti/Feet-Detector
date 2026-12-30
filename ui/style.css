@@ -202,3 +202,22 @@ footer{flex-wrap:wrap}
 #rightPane .task-progress-track,#rightSide .desk-progress{height:3px}
 #leftPane .toolbar-left,#leftSide .title-block{overflow-wrap:anywhere}
 #right .fine-pair button,#rightPane .fine-pair button,#rightSide .fine-pair button{white-space:normal}
+
+#engineInfo.busy{color:#ffd992;background:#2e2618;border-color:#685026}
+.engine-spin{display:inline-block;width:11px;height:11px;border-radius:50%;border:2px solid currentColor;border-top-color:transparent;animation:engineSpin .75s linear infinite;vertical-align:-2px;margin-right:5px}
+.engine-progress{margin:10px 0 12px;padding:10px 12px;border-radius:10px;background:rgba(74,242,200,.08);border:1px solid rgba(74,242,200,.24)}
+.engine-progress-head{display:flex;align-items:center;gap:6px;font-size:12px;color:#7af5d6;font-weight:600;margin-bottom:7px}
+.engine-progress-track{position:relative;height:5px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden}
+.engine-progress-track i{display:block;width:38%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#4af2c8,#38bdf8,#a855f7);animation:engineSlide 1.15s ease-in-out infinite}
+.engine-cards{display:grid;gap:8px;margin-top:10px}
+.engine-card{display:grid;gap:4px;width:100%;padding:11px 12px;border-radius:10px;background:#17181f;border:1px solid #2e303b;text-align:left;color:inherit;justify-content:stretch;white-space:normal}
+.engine-card:hover:not(:disabled){border-color:#4af2c8;background:#1d2029}
+.engine-card.is-active{border-color:#4af2c8;background:rgba(74,242,200,.08)}
+.engine-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}
+.engine-card-top strong{font-size:13px;color:#f3f5f9}
+.engine-card-badge{padding:2px 7px;border-radius:999px;font-size:10px;background:#262834;color:#b8c0d0}
+.engine-card.is-active .engine-card-badge{background:rgba(74,242,200,.18);color:#6df7d4}
+.engine-card p{margin:0;font-size:11.5px;line-height:1.5;color:#9ea6b5}
+.engine-card-cta{font-size:11.5px;font-weight:600;color:#6df7d4}
+@keyframes engineSpin{to{transform:rotate(360deg)}}
+@keyframes engineSlide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}

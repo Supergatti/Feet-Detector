@@ -24,15 +24,17 @@ function updatePanel(){
  const warming=!!serverEngine.warming;
  const upgrading=!!serverEngine.upgrading;
  const gpu=Object.values(serverEngine.providers||{});
- const actual=gpu.includes('TensorRT')?'TensorRT':gpu.includes('CUDA')?'CUDA':gpu.length?'CPU':serverEngine.status;
- $('engineInfo').textContent=engineCaption(serverEngine,actual)+(serverEngine.fallback?.length?' · 已降级':'');
+ const actual=gpu.includes('TensorRT')?'TensorRT':gpu.includes('CUDA')?'CUDA':gpu.length?'CPU':'';
+ const busyEngine=warming||upgrading;
+ $('engineInfo').innerHTML=(busyEngine?'<i class="engine-spin"></i>':'')+engineCaption(serverEngine,actual);
  $('engineInfo').title=engineDetails(serverEngine);
- $('engineInfo').classList.toggle('gpu',actual==='TensorRT'||actual==='CUDA');
+ $('engineInfo').classList.toggle('gpu',!busyEngine&&(actual==='TensorRT'||actual==='CUDA'));
+ $('engineInfo').classList.toggle('busy',busyEngine);
  $('networkBtn').textContent=isHost?'局域网':'退出配对';
- $('importInfo').textContent=loading?'导入中 · '+currentImport.done+' 张':currentImport.phase+' · '+items.length+' 张';
+ $('importInfo').textContent=loading?'整理中 · '+currentImport.done+' 张':'共 '+items.length+' 张';
  const remaining=job.stage==='quick_all'||job.stage==='resegment'||job.scope==='page'?Math.max(0,job.expected-job.done):
                   job.scope==='force'?Math.max(0,items.length-job.done):pending;
- let detail=job.running?(job.paused?'已暂停':job.phase)+' · 完成 '+job.done+' 张':warming?'模型预热中 · '+(serverEngine.status||'加载模型'):job.phase==='就绪'?'自动粗检已开启':job.phase;
+ let detail=job.running?(job.paused?'已暂停':job.phase)+' · 完成 '+job.done+' 张':warming?(serverEngine.status||'正在准备引擎')+'…':'准备就绪';
  if(job.running&&job.seconds>0){
   detail+=' · '+job.seconds+' 秒/张';
   if(remaining&&!loading)detail+=' · 约剩 '+duration(job.seconds*remaining);
@@ -54,18 +56,10 @@ function updatePanel(){
  if($('segOne'))$('segOne').disabled=job.running||warming;
  live.schedule();
  $('empty').textContent=loading?'正在导入图片…':items.length?'没有匹配的图片':'目录中没有 JPG 或 PNG 图片';
- $('providerList').replaceChildren();
- for(const [name,label] of Object.entries(serverEngine.providers||{})){
-  const item=document.createElement('p');
-  const model={'yolox':'人体检测','rtmw-dw-x-l':'姿态关键点','foot':'脚部备用检测','vision_encoder':'轮廓编码','vision_encoder_quantized':'轮廓编码','prompt_encoder_mask_decoder':'轮廓分割','vision_model_quantized':'穿着与部位','text_model_quantized':'标签编码'}[name]||name;
-  item.textContent=model+'　'+label;
-  $('providerList').append(item);
- }
  $('deviceStatus').style.whiteSpace='pre-line';
  $('deviceStatus').textContent=engineDetails(serverEngine);
- $('warm').disabled=job.running||serverEngine.warming||upgrading;
- $('mode').disabled=!isHost||job.running||serverEngine.warming||upgrading;
- $('warm').hidden=!isHost;
+ updateEngineProgress($('engineProgressWrap'),$('engineProgressText'),serverEngine);
+ renderEngineCards($('engineCards'),serverEngine,!isHost||job.running||busyEngine,applyEngineMode);
 }
 async function load(){
  const id=++loadId;
@@ -77,7 +71,7 @@ async function load(){
   if(changed){if(!$('viewer').hidden)closeViewer();view=0;current=null;random.clear()}
   serverInstance=res.instance;cursor=res.revision;
   isHost=res.local;job=res.state;currentImport=res.importing;serverEngine=res.engine;
-  if(!editingMode&&res.engine.mode)$('mode').value=res.engine.mode;
+  if(!editingMode&&res.engine.mode)editingMode=false;
   $('chooseFolder').title='选择图库目录 · '+res.root;
   $('root').textContent=res.root;
   if(res.full||res.items.length||changed){
@@ -128,15 +122,15 @@ on('networkBtn',async()=>{
   $('lan').showModal();
  }catch(e){toast(e.message)}
 });
-on('engineInfo',()=>{$('mode').value=serverEngine.mode||'cuda';$('device').showModal()});
-$('mode').onchange=()=>{editingMode=true};
-$('device').onclose=()=>{editingMode=false};
-on('warm',async()=>{
+async function applyEngineMode(mode){
+ if(!isHost)return;
  try{
-  await send('/api/engine',{mode:$('mode').value,warm:true,reload:true});
-  $('device').close();await load();
+  await send('/api/engine',{mode,warm:true,reload:true});
+  toast(mode==='trt'?'正在编译极速引擎，期间可正常浏览':mode==='cuda'?'正在开启显卡加速…':'已切换为标准模式');
+  await load();
  }catch(e){$('deviceStatus').textContent=e.message}
-});
+}
+on('engineInfo',()=>{updatePanel();$('device').showModal()});
 async function chooseKnown(){
  const known=await http('/api/directories');
  $('knownPaths').replaceChildren();

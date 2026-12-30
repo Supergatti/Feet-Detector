@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Feet Detector · 本地图库</title><link rel="stylesheet" href="/ui/style.css?v=58"><script defer src="/shared/live.js?v=58"></script><script defer src="/ui/main.js?v=58"></script><script defer src="/ui/dashboard.js?v=58"></script></head>
+<title>Feet Detector · 本地图库</title><link rel="stylesheet" href="/ui/style.css?v=60"><script defer src="/shared/live.js?v=60"></script><script defer src="/ui/main.js?v=60"></script><script defer src="/ui/dashboard.js?v=60"></script></head>
 <body>
 <header>
 <div class="brand"><i data-icon="mark"></i>Feet Detector <small>v0.4</small></div>
@@ -32,15 +32,14 @@
 <div class="bottom"><i data-icon="lock"></i>本机处理 · 原图只读</div></aside>
 <main><div id="scroll"><div id="grid"></div><div id="empty" hidden>没有匹配的图片</div></div>
 </main>
-<aside id="right"><section class="fine-desk" aria-label="精细识别与分割">
-  <div class="fine-title"><strong>识别与分割</strong><span id="fineCount"></span></div>
+<aside id="right"><section class="fine-desk" aria-label="智能识别">
+  <div class="fine-title"><strong>智能识别</strong><span id="fineCount"></span></div>
   <small id="fineReason" role="status" hidden></small>
-  <button type="button" id="quickAll" disabled>粗检全部</button>
-  <button type="button" id="finePage">精细识别并分割本页</button>
-  <div class="fine-pair"><button id="fineOne">仅当前图片</button><button id="fineAll" title="包含当前目录下所有未精检图片，包含隐藏图片">精检并分割全库</button></div>
-  <small>粗检未发现的图片也会复查，跳过已有精检结果。</small>
+  <button type="button" id="quickAll" disabled>快速扫描全库</button>
+  <button type="button" id="finePage">精修识别本页</button>
+  <div class="fine-pair"><button id="fineOne">精修此图</button><button id="fineAll">精修全库</button></div>
 </section>
-<div class="statusLine"><span id="importInfo">正在连接图库…</span><button id="engineInfo">推理设备</button></div>
+<div class="statusLine"><span id="importInfo">正在连接图库…</span><button id="engineInfo">⚡ 尝试显卡加速</button></div>
 <div class="jobs">
   <div id="run" aria-live="polite"></div>
   <small id="inferenceTimes" hidden></small><div class="job-buttons" id="startButtons">
@@ -70,11 +69,10 @@
 <p>当前配对码</p><code id="pairCode"></code>
 <p>配对后可以浏览原图、控制检测、修改评分和切换已开放的图库。每次重启服务都会更换配对码。</p>
 <p>这是主机生成的 HTTPS 证书。请与浏览器证书的 SHA-256 指纹核对，若不一致请勿输入配对码。</p><small id="fingerprint"></small></dialog>
-<dialog id="device"><form method="dialog"><button>关闭</button></form><h2>推理加速</h2>
+<dialog id="device"><form method="dialog"><button>关闭</button></form><h2>加速模式</h2>
 <p id="deviceStatus"></p>
-<select id="mode" aria-label="选择推理设备"><option value="cuda">CUDA · 优先使用 NVIDIA 显卡</option><option value="trt">TensorRT FP16 · 实验模式</option><option value="cpu">CPU · 节省显存</option></select>
-<p>TensorRT 首次编译会较慢，后续可复用缓存。按模型回退到 CUDA 或 CPU，分类使用 CPU 量化模型。</p>
-<div id="providerList"></div><button id="warm" class="pink">应用并加载</button></dialog>
+<div class="engine-progress" id="engineProgressWrap" hidden><div class="engine-progress-head"><i class="engine-spin"></i><span id="engineProgressText">正在准备加速引擎…</span></div><div class="engine-progress-track"><i></i></div></div>
+<div class="engine-cards" id="engineCards"></div></dialog>
 <dialog id="directories"><form method="dialog"><button>关闭</button></form><h2>主机已开放的图库</h2>
 <p>需要其他目录时，请在服务器主机上选择一次。</p><div id="knownPaths"></div></dialog>
 <div id="toast" hidden></div>

@@ -11,9 +11,9 @@
       if (saved && saved.theme === 'night') document.documentElement.dataset.theme = 'night';
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="/vellum/style.css?v=58">
-  <script defer src="/shared/live.js?v=58"></script>
-  <script defer src="/vellum/app.js?v=58"></script>
+  <link rel="stylesheet" href="/vellum/style.css?v=60">
+  <script defer src="/shared/live.js?v=60"></script>
+  <script defer src="/vellum/app.js?v=60"></script>
 </head>
 <body>
   <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -70,7 +70,7 @@
     </label>
 
     <div class="top-actions">
-      <button class="engine-chip" id="engineBtn" title="推理引擎"><i class="engine-dot"></i><span id="engineLabel">引擎</span></button>
+      <button class="engine-chip" id="engineBtn" title="切换显卡加速 / 极速引擎"><i class="engine-dot"></i><span id="engineLabel">⚡ 尝试显卡加速</span></button>
       <button class="icon-btn" id="rescanBtn" title="刷新索引（不启动 AI）"><svg class="icon"><use href="#i-refresh"></use></svg></button>
       <button class="icon-btn" id="themeBtn" title="切换纸本 / 夜读"><svg class="icon"><use id="themeIcon" href="#i-moon"></use></svg></button>
       <button class="icon-btn" id="networkBtn" title="局域网配对"><svg class="icon"><use href="#i-wifi"></use></svg></button>
@@ -200,34 +200,33 @@
       </main>
 
     <aside class="side right-side" id="rightSide">
-      <section class="fine-desk" aria-label="精细识别与分割">
-  <div class="fine-title"><strong>识别与分割</strong><span id="fineCount"></span></div>
+      <section class="fine-desk" aria-label="智能识别">
+  <div class="fine-title"><strong>智能识别</strong><span id="fineCount"></span></div>
   <small id="fineReason" role="status" hidden></small>
-  <button type="button" id="quickAll" disabled>粗检全部</button>
-  <button type="button" id="finePage">精细识别并分割本页</button>
-  <div class="fine-pair"><button id="fineOne">仅当前图片</button><button id="fineAll" title="包含当前目录下所有未精检图片，包含隐藏图片">精检并分割全库</button></div>
-  <small>粗检未发现的图片也会复查，跳过已有精检结果。</small>
+  <button type="button" id="quickAll" disabled>快速扫描全库</button>
+  <button type="button" id="finePage">精修识别本页</button>
+  <div class="fine-pair"><button id="fineOne">精修此图</button><button id="fineAll">精修全库</button></div>
 </section>
 <div class="desk" id="taskStrip">
         <div class="desk-status">
           <span class="orb" id="jobOrb"></span>
           <div class="desk-copy">
             <span class="eyebrow">工作台 · ATELIER DESK</span>
-            <span id="jobStatusText">正在同步图录状态…</span>
+            <span id="jobStatusText">正在同步图录…</span>
           </div>
           <small id="timingText" hidden></small>
         </div>
-        <div class="desk-controls" id="idleControls"><small class="secondary-label">评价与蒙版维护</small>
+        <div class="desk-controls" id="idleControls"><small class="secondary-label">评分与轮廓</small>
           <label class="field"><span>范围</span>
             <select id="taskScope" class="bare-select">
               <option value="page">本页</option>
               <option value="all">全库</option>
             </select>
           </label>
-          <label class="auto-check" title="浏览图片时仅输出检测框"><input type="checkbox" id="autoToggle" checked><span>自动粗检</span></label>
+          <label class="auto-check" title="翻页时自动定位目标"><input type="checkbox" id="autoToggle" checked><span>自动识别</span></label>
           
-          <button class="btn btn-outline" id="evalBtn" title="对已分割的图片做 CLIP 分类与美学评价"><span id="evalLabel">评价</span></button>
-          <button class="btn btn-quiet" id="resegmentBtn" title="仅重新分割已有检测框的图片，保留分类与手动评分"><svg class="icon"><use href="#i-layers"></use></svg><span>仅重分割</span></button>
+          <button class="btn btn-outline" id="evalBtn" title="自动识别穿着、部位并给出美学评分"><span id="evalLabel">智能评分</span></button>
+          <button class="btn btn-quiet" id="resegmentBtn" title="重新提取脚部轮廓"><svg class="icon"><use href="#i-layers"></use></svg><span>重绘轮廓</span></button>
         </div>
         <div class="desk-controls" id="busyControls" hidden>
           <button class="btn btn-quiet" id="pauseBtn">暂停</button>
@@ -305,19 +304,14 @@
   </dialog>
 
   <dialog class="paper-dialog" id="engineDialog">
-    <div class="dialog-head"><h2>推理工坊 · 引擎</h2><button class="icon-btn" data-close="engineDialog" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+    <div class="dialog-head"><h2>加速模式</h2><button class="icon-btn" data-close="engineDialog" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button></div>
     <div class="dialog-body">
       <p class="dialog-note" id="engineStatus"></p>
-      <label class="field line-field"><span>推理后端</span>
-        <select id="engineMode" class="bare-select">
-          <option value="cuda">NVIDIA CUDA · 推荐</option>
-          <option value="trt">TensorRT FP16 · 首次编译较慢</option>
-          <option value="cpu">CPU · 零显存占用</option>
-        </select>
-      </label>
-      <p class="dialog-note">检测与分割模型在首次使用后常驻。评价默认使用 CPU 量化版 CLIP，避免反复加载检测模型。</p>
-      <div class="provider-list" id="providerList"></div>
-      <button class="btn btn-accent wide" id="engineApply">应用并预热</button>
+      <div class="engine-progress" id="engineProgressWrap" hidden>
+        <div class="engine-progress-head"><i class="engine-spin"></i><span id="engineProgressText">正在准备加速引擎…</span></div>
+        <div class="engine-progress-track"><i></i></div>
+      </div>
+      <div class="engine-cards" id="engineCards"></div>
     </div>
   </dialog>
 

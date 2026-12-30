@@ -558,29 +558,21 @@ function taskCounts() {
 function updateChrome() {
   const providers = Object.values(serverEngine.providers || {});
   const actual = providers.includes('TensorRT') ? 'TensorRT' : providers.includes('CUDA') ? 'CUDA' : providers.length ? 'CPU' : '';
-  let label;
-  if (actual === 'TensorRT' || actual === 'CUDA') label = `${actual} 加速`;
-  else if (actual === 'CPU') label = 'CPU 推理';
-  else label = serverEngine.status || '引擎等待';
-  label = engineCaption(serverEngine,label);
-  if (serverEngine.fallback && serverEngine.fallback.length) label += ' · 降级';
+  const busyEngine = !!(serverEngine.warming || serverEngine.upgrading);
+  const label = engineCaption(serverEngine, actual);
   $('engineLabel').textContent = label;
-  $('engineBtn').classList.toggle('gpu', actual === 'TensorRT' || actual === 'CUDA');
+  $('engineBtn').classList.toggle('gpu', !busyEngine && (actual === 'TensorRT' || actual === 'CUDA'));
+  $('engineBtn').classList.toggle('busy', busyEngine);
   $('engineBtn').title = engineDetails(serverEngine);
 
   $('networkBtn').title = isHost ? '局域网配对' : '退出局域网配对';
-  $('syncMeta').textContent = currentImport.running ? `整理中 · 已发现 ${(currentImport.done || 0).toLocaleString('zh-CN')} 张` : `已编目 ${state.items.length.toLocaleString('zh-CN')} 件`;
+  $('syncMeta').textContent = currentImport.running ? `整理中 · ${(currentImport.done || 0).toLocaleString('zh-CN')} 张` : `共 ${state.items.length.toLocaleString('zh-CN')} 件`;
   $('warnBar').hidden = true;
-  if (!editingEngine && serverEngine.mode) {
-    if ($('engineMode').value !== serverEngine.mode) $('engineMode').value = serverEngine.mode;
-  }
   $('engineStatus').style.whiteSpace='pre-line';
   $('engineStatus').textContent=engineDetails(serverEngine);
-  const rows = Object.entries(serverEngine.providers || {}).map(([name, provider]) => `<div class="provider-row"><span>${esc(MODEL_LABELS[name] || name)}</span><span>${esc(provider)}</span></div>`).join('');
-  $('providerList').innerHTML = rows || `<div class="provider-row"><span>模型状态</span><span>${esc(serverEngine.status || '等待加载')}</span></div>`;
-  const modalBusy = !isHost || !!job.running || !!serverEngine.warming || !!serverEngine.upgrading;
-  $('engineMode').disabled = modalBusy;
-  $('engineApply').disabled = modalBusy;
+  updateEngineProgress($('engineProgressWrap'), $('engineProgressText'), serverEngine);
+  const modalBusy = !isHost || !!job.running || busyEngine;
+  renderEngineCards($('engineCards'), serverEngine, modalBusy, applyEngineMode);
   updateJobUI();
 }
 function updateJobUI() {
@@ -604,8 +596,8 @@ function updateJobUI() {
     text = `模型预热中 · ${serverEngine.status || '加载模型'}`;
   } else {
     text = job.phase || currentImport.phase || '就绪';
-    if (text === '就绪') text = state.auto ? '自动粗检已开启 · 可随时开始评价' : '等待检测或评价';
-    if ((job.errors && job.errors.length) || (currentImport.errors && currentImport.errors.length)) text = '部分任务失败';
+    if (text === '就绪' || text === '导入完成') text = '准备就绪';
+    if ((job.errors && job.errors.length) || (currentImport.errors && currentImport.errors.length)) text = '部分图片处理失败';
   }
   $('jobStatusText').textContent = text;
   const orb = $('jobOrb');
@@ -623,9 +615,9 @@ function updateJobUI() {
     $('progressFill').style.width = '0%';
   }
   $('evalBtn').disabled = running || warming || counts.evaluate === 0;
-  $('evalLabel').textContent = `评价 · ${counts.evaluate} 件`;
+  $('evalLabel').textContent = counts.evaluate ? `智能评分 · ${counts.evaluate}` : '智能评分';
   $('resegmentBtn').disabled = running || warming || counts.resegment === 0;
-  $('resegmentBtn').title = `${counts.scope === 'page' ? '本页' : '全库'}已有 ${counts.resegment} 件带检测框，重分割会保留分类与手动评分`;
+  $('resegmentBtn').title = '重新提取脚部轮廓';
   $('taskScope').disabled = running || warming;
   $('taskScope').title = counts.scope === 'page' ? '当前范围：本页' : '当前范围：全部待处理图片';
   $('rescanBtn').disabled = running || importing;
@@ -1031,27 +1023,19 @@ $('copyCode').addEventListener('click', () => {
   if (!t || t === '—') { toast('还没有可复制的配对码'); return; }
   copyText(t, '配对码');
 });
-$('engineBtn').addEventListener('click', () => {
-  editingEngine = false;
-  if (serverEngine.mode) $('engineMode').value = serverEngine.mode;
-  updateChrome();
-  $('engineDialog').showModal();
-});
-$('engineMode').addEventListener('change', () => { editingEngine = true; });
-$('engineDialog').addEventListener('close', () => { editingEngine = false; });
-$('engineApply').addEventListener('click', async () => {
+async function applyEngineMode(mode) {
   if (!isHost) return;
-  const btn = $('engineApply');
-  btn.disabled = true;
   try {
-    await send('/api/engine', { mode: $('engineMode').value, warm: true, reload: true });
-    $('engineDialog').close();
-    toast('推理后端已切换，模型正在预热');
+    await send('/api/engine', { mode, warm: true, reload: true });
+    toast(mode === 'trt' ? '正在编译极速引擎，期间可正常浏览' : mode === 'cuda' ? '正在开启显卡加速…' : '已切换为标准模式');
     await load();
   } catch (e) {
     $('engineStatus').textContent = e.message;
-    btn.disabled = false;
   }
+}
+$('engineBtn').addEventListener('click', () => {
+  updateChrome();
+  $('engineDialog').showModal();
 });
 document.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', () => $(btn.dataset.close).close()));
 document.querySelectorAll('dialog.paper-dialog').forEach((dlg) => dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }));

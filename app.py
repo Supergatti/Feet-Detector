@@ -77,8 +77,8 @@ live_slots = threading.BoundedSemaphore(2)
 revision = 0
 history = []
 instance = os.urandom(8).hex()
-backend = os.getenv('FEET_BACKEND','cuda').lower()
-if backend not in ('trt','cuda','cpu'): backend='cuda'
+backend = os.getenv('FEET_BACKEND','cpu').lower()
+if backend not in ('trt','cuda','cpu'): backend='cpu'
 engine = dict(status='等待加载',mode=backend)
 warming = False
 warm_ms = None
@@ -108,10 +108,10 @@ def publish(row_id=None):
 
 
 PRELOAD_LABELS = {
-    'pose': '加载姿态模型',
-    'foot_yolo': '加载 YOLOv8x 脚部模型',
-    'segment': '加载分割模型',
-    'classify': '加载分类模型',
+    'pose': '准备姿态识别',
+    'foot_yolo': '准备核心识别引擎',
+    'segment': '准备精细轮廓引擎',
+    'classify': '准备智能评分引擎',
 }
 
 
@@ -185,20 +185,20 @@ def _load_models_locked(model,names):
                     with engine_step('检查 TensorRT 缓存'):
                         before = accelerator.engine_snapshot(MODEL_PATH)
                     if before:
-                        label = '加载 TensorRT 缓存'
+                        label = '加载极速引擎缓存'
                     elif _fast_trt_enabled():
                         backend = 'cuda'
-                        engine['cache_status'] = '未找到引擎，先使用 CUDA'
+                        engine['cache_status'] = '首次使用正在后台编译极速引擎，期间已先启用显卡加速'
                     else:
-                        label = '构建 TensorRT 引擎'
+                        label = '正在编译极速引擎'
                 if backend != 'trt':
-                    label = '加载 YOLO · '+backend.upper()
+                    label = '正在启用显卡加速' if backend == 'cuda' else '正在准备标准模式'
                 model.yolo_backend = backend
             with engine_step(label):
                 loaded = getattr(model,name)
             if name in ('foot_yolo','pose'):
                 try:
-                    with engine_step('预热 YOLO' if name=='foot_yolo' else '预热人体与关键点'):
+                    with engine_step('预热核心引擎' if name=='foot_yolo' else '预热姿态引擎'):
                         loaded.warmup()
                 except Exception:
                     model.__dict__.pop(name,None)
@@ -279,17 +279,17 @@ def _upgrade_to_trt(model,generation):
             available='未知' if free is None else f'{round(free/1024**2)} MiB'
             raise RuntimeError(f'可用显存不足（{available}，至少需要 {minimum} MiB），保留当前后端')
         before=accelerator.engine_snapshot(MODEL_PATH)
-        phase='后台加载 TensorRT 缓存' if before else '后台构建 TensorRT 引擎'
+        phase='正在加载极速引擎缓存' if before else '正在编译极速引擎（首次约 1–2 分钟）'
         with engine_step(phase, background=True):
             candidate=FootYOLO(backend='trt',register=False)
         if candidate.net.provider!='TensorRT':
-            raise RuntimeError('TensorRT 未接管 YOLO')
-        with engine_step('后台预热 TensorRT', background=True):
+            raise RuntimeError('当前环境暂不支持极速引擎，已自动保持显卡加速')
+        with engine_step('正在完成极速引擎预热', background=True):
             candidate.warmup()
         if candidate.net.provider!='TensorRT':
-            raise RuntimeError('YOLO 预热期间发生降级')
+            raise RuntimeError('极速引擎预热未完成，已自动保持显卡加速')
         record_cache(before,candidate)
-        with engine_step('切换至 TensorRT', background=True), model._yolo_lock:
+        with engine_step('正在切换至极速引擎', background=True), model._yolo_lock:
             if (generation!=_upgrade_generation or engine['mode']!='trt'
                     or analyzer is not model or not upgrading):
                 raise RuntimeError('模型状态已变化，放弃切换')

@@ -119,28 +119,64 @@ function livePage(getPage) {
   return {schedule,stop,quickAll,viewerModeClick,syncViewer,cancelView,resume(){stopped=false;submitted='';schedule()}};
 }
 
-// Shared by the three device panels. Background work can overlap live detection.
+// Shared by the three device panels. Product-friendly acceleration status & progress.
 function engineCaption(e, label) {
-  if (e.upgrading) return e.upgrade_phase || '切换推理引擎';
-  if (e.warming || (e.status && !['等待加载','就绪'].includes(e.status))) return e.status;
-  if (e.upgrade_error) return label+' · TRT 已跳过';
-  return label;
+  if (e.upgrading) return e.upgrade_phase || '正在编译极速引擎…';
+  if (e.warming) return e.status && e.status !== '等待加载' ? e.status + '…' : '正在准备加速…';
+  if (e.mode === 'cpu' || label === 'CPU' || label === 'CPU 推理') return '⚡ 尝试显卡加速';
+  if (label === 'TensorRT' || label === 'TensorRT 加速') return '⚡ 极速引擎';
+  if (label === 'CUDA' || label === 'CUDA 加速') return '⚡ 显卡加速';
+  if (e.status && !['等待加载','就绪'].includes(e.status)) return e.status;
+  return '⚡ 尝试显卡加速';
 }
 
 function engineDetails(e) {
-  const parts=[e.status || '等待加载'];
-  const yolo=e.providers?.footyolo;
-  if(yolo) parts.push('脚部 YOLO · '+yolo);
-  if(e.upgrading && e.upgrade_phase) parts.push(e.upgrade_phase);
-  if(e.cache_status) parts.push(e.cache_status);
-  if(e.upgrade_error) parts.push('TRT 切换已跳过 · '+e.upgrade_error);
-  if(e.warm_errors?.length) parts.push(e.warm_errors.join('、'));
-  if(e.fallback?.length) parts.push('已降级 · '+e.fallback.join('、'));
-  const ms=n=>n<1000?n+' ms':(n/1000).toFixed(2)+' 秒';
-  if(e.warm_ms!=null) parts.push('启动预热 '+ms(e.warm_ms));
-  if(e.upgrade_ms!=null) parts.push('后台任务 '+ms(e.upgrade_ms));
-  const steps=Object.entries(e.steps||{}).map(([name,n])=>name+' '+ms(n));
-  return parts.join(' · ')+(steps.length?'\n'+steps.join('  /  '):'');
+  if (e.warming) return (e.status || '正在准备识别引擎') + '，请稍候…';
+  if (e.upgrading) return (e.upgrade_phase || '正在后台编译极速引擎') + '（期间可正常看图）';
+  if (e.upgrade_error) return '已保持当前流畅模式 · ' + e.upgrade_error;
+  if (e.warm_errors?.length) return '已自动切回标准模式 · ' + e.warm_errors[0];
+  const providers = Object.values(e.providers || {});
+  if (providers.includes('TensorRT')) return '极速引擎（TensorRT）已启用，识别与分割已达最高速度。';
+  if (providers.includes('CUDA')) return '显卡加速（CUDA）已启用，畅快流畅。';
+  if (e.mode === 'cpu') return '当前为标准模式（CPU），全电脑通用。如有 NVIDIA 显卡，可点击下方一键开启加速。';
+  return '识别引擎已就绪，点击下方卡片可随时切换加速模式。';
+}
+
+const ENGINE_CARDS = [
+  { mode: 'cpu',  badge: '默认 · 零依赖', title: '标准模式（CPU）', desc: '任何电脑都能直接流畅运行，不占用显卡资源。' },
+  { mode: 'cuda', badge: '推荐 · 提速 5–10×', title: '显卡加速（CUDA）', desc: '检测 NVIDIA 显卡环境并一键启用，大幅加快看图与识别速度。' },
+  { mode: 'trt',  badge: '极致速度', title: '极速引擎（TensorRT）', desc: '首次启用会在后台自动编译约 1–2 分钟（期间可正常看图），之后秒开。' },
+];
+
+function renderEngineCards(container, e, busy, onSelect) {
+  if (!container) return;
+  const currentMode = e.mode || 'cpu';
+  const activeBusy = !!(e.warming || e.upgrading);
+  container.innerHTML = ENGINE_CARDS.map((card) => {
+    const isCurrent = currentMode === card.mode;
+    const stateText = isCurrent
+      ? (activeBusy ? '正在准备…' : '当前使用中')
+      : (card.mode === 'cuda' ? '尝试开启' : card.mode === 'trt' ? '编译并启用' : '切换');
+    return '<button type="button" class="engine-card' + (isCurrent ? ' is-active' : '') + '" data-pick-engine="' + card.mode + '"' + (busy ? ' disabled' : '') + '>'
+      + '<div class="engine-card-top"><strong>' + card.title + '</strong><span class="engine-card-badge">' + card.badge + '</span></div>'
+      + '<p>' + card.desc + '</p>'
+      + '<span class="engine-card-cta">' + (isCurrent && activeBusy ? '<i class="engine-spin"></i>' : '') + stateText + '</span>'
+      + '</button>';
+  }).join('');
+  container.querySelectorAll('[data-pick-engine]').forEach((btn) => {
+    btn.onclick = () => onSelect(btn.dataset.pickEngine);
+  });
+}
+
+function updateEngineProgress(wrap, labelEl, e) {
+  if (!wrap) return;
+  const active = !!(e.warming || e.upgrading);
+  wrap.hidden = !active;
+  if (active && labelEl) {
+    labelEl.textContent = e.upgrading
+      ? (e.upgrade_phase || '正在编译极速引擎（期间可正常浏览图片）…')
+      : ((e.status || '正在预热识别引擎') + '…');
+  }
 }
 
 // Stream only revision notifications. Coalesce bursts while a delta request is in flight.
@@ -316,44 +352,42 @@ function previewModeBar(item,activeMode) {
 
 function quickSummary(item) {
   const boxes=item.feet||[];
-  const title=boxes.length?'粗检 · '+boxes.length+' 个候选框':'粗检 · 未发现';
+  const title=boxes.length?'已定位 · '+boxes.length+' 处目标':'暂未发现目标';
   return '<div class="quick-summary"><strong>'+title+'</strong>'+
-    boxes.map((f,n)=>'<div>区域 '+(n+1)+' · '+(f.uncertain?'待确认':'已检出')+' · '+(['RTMW','YOLOv8x + RTMW','YOLOv8x'].includes(f.source)?f.source:'脚部检测')+' · '+Math.round(f.score*100)+'% · '+
-      (f.box[2]-f.box[0])+' × '+(f.box[3]-f.box[1])+'</div>').join('')+
-    '<small>'+(boxes.length?'虚线为低置信度候选。精检后可查看蒙版和清晰度。':'局部或远处目标可能漏检，可使用精检复查。')+'</small></div>';
+    boxes.map((f,n)=>'<div>目标 '+(n+1)+' · '+Math.round(f.score*100)+'% · '+(f.box[2]-f.box[0])+' × '+(f.box[3]-f.box[1])+'</div>').join('')+
+    '<small>'+(boxes.length?'点击上方「精修此图」可查看精确轮廓与清晰度。':'可点击「精修此图」进一步复查。')+'</small></div>';
 }
 
 let fineSubmitting=false,quickSubmitting=false;
 function updateFine(items,current,root) {
   const pending=i=>i && (i.quick||i.status==='待分析');
   const count=items.filter(pending).length;
-  const blocked=!root?'图库目录未就绪':serverEngine.warming?'模型预热中，请稍候':
-    quickSubmitting?'正在准备全库粗检':fineSubmitting?'正在提交精检请求':
-    job.running && job.stage!=='quick' ? (job.paused?'任务已暂停，请先继续或停止':'正在执行其他任务 · '+(job.phase||'处理中')):'';
+  const blocked=!root?'请先选择图库目录':serverEngine.warming?'正在准备加速引擎…':
+    quickSubmitting?'正在启动快速扫描…':fineSubmitting?'正在提交精修任务…':
+    job.running && job.stage!=='quick' ? (job.paused?'任务已暂停':'正在处理 · '+(job.phase||'进行中')):'';
   const hint=$('fineReason');
-  hint.textContent=blocked || (!count?'本页已处理完，已有蒙版可用仅重新分割':
-    !pending(current)?'当前图片已处理或未选中':'');
+  hint.textContent=blocked || (!count?'本页已全部精修完成':'');
   hint.hidden=!hint.textContent;
-  $('fineCount').textContent='本页待处理 '+count;
+  $('fineCount').textContent=count?'待精修 '+count+' 张':'已完成';
   const quick=$('quickAll');
   quick.disabled=!!blocked || !!(job.running && job.paused);
-  quick.textContent=job.running && job.stage==='quick_all' ? (job.paused?'全库粗检已暂停':'全库粗检中…') : '粗检全部';
-  quick.title=blocked || '仅检测当前目录已索引的图片，包括隐藏图片，跳过已有结果';
+  quick.textContent=job.running && job.stage==='quick_all' ? (job.paused?'全库扫描已暂停':'正在扫描全库…') : '快速扫描全库';
+  quick.title=blocked || '快速为整个图库标记目标位置';
   quick.onclick=async()=>{
     if(quickSubmitting || quick.disabled)return;
-    if(!confirm('粗检当前目录中所有已索引的图片，包括隐藏图片？跳过已有结果，仅画框，不分割。'))return;
+    if(!confirm('开始快速扫描当前图库中的所有未识别图片？'))return;
     quickSubmitting=true;
     updateFine(items,current,root);
     try{
       const {status}=await live.quickAll(root);
-      toast(({queued:'已开始全库粗检',empty:'当前图库没有待粗检的图片',busy:'已有任务运行，请稍后重试',
-        paused:'请先继续或停止暂停的任务',warming:'模型正在预热，请稍后重试',refresh:'图库已变化，请刷新'})[status] || '请刷新任务状态');
+      toast(({queued:'已开始快速扫描全库',empty:'当前图库已全部扫描完成',busy:'当前有任务运行中，请稍候',
+        paused:'请先继续或停止暂停的任务',warming:'引擎正在准备中，请稍候',refresh:'图库已切换，请刷新'})[status] || '状态已更新');
     }catch(e){toast(e.message)}
     finally{quickSubmitting=false;updateFine(items,current,root);await load()}
   };
   async function submit(scope){
     if (fineSubmitting) return;
-    if(scope==='all'&&!confirm('精检并分割整个目录内所有尚未精检的图片，包括隐藏图片。作业可暂停或停止，继续时跳过已完成项。'))return;
+    if(scope==='all'&&!confirm('开始对整个图库执行精修识别与轮廓提取？随时可暂停或停止。'))return;
     fineSubmitting=true;
     updateFine(items,current,root);
     const payload={root,scope};
