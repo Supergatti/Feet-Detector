@@ -85,6 +85,9 @@ warm_errors = []
 upgrading = False
 upgrade_ms = None
 upgrade_error = None
+_upgrade_thread = None
+_upgrade_generation = 0
+_upgrade_guard = threading.Lock()
 with db() as c:
     saved_engine=c.execute("SELECT value FROM settings WHERE key='engine'").fetchone()
     if saved_engine and saved_engine[0] in ('cpu','cuda','trt') and 'FEET_BACKEND' not in os.environ:
@@ -105,7 +108,7 @@ def publish(row_id=None):
 
 PRELOAD_LABELS = {
     'pose': '加载姿态模型',
-    'fallback': '加载快速识别模型',
+    'foot_yolo': '加载 YOLOv8x 脚部模型',
     'segment': '加载分割模型',
     'classify': '加载分类模型',
 }
@@ -119,7 +122,7 @@ def _get_analyzer_locked():
             import accelerator
             accelerator.BACKEND=engine['mode']
             from vision import Analyzer
-            model=Analyzer(warm_pose=False)
+            model=Analyzer(warm_pose=False,yolo_backend='cuda' if _fast_trt_enabled() else None)
             model.enrich=app.config.get('STUDIO_METRICS',False)
             analyzer=model
         except Exception:
@@ -150,8 +153,8 @@ def _load_models_locked(model,names):
 def preload_names():
     # Optional eager pose is for hosts with extra VRAM. Never preload segmentation or CLIP.
     if os.getenv('FEET_PRELOAD_POSE')=='1':
-        return ('fallback','pose')
-    return ('fallback',)
+        return ('foot_yolo','pose')
+    return ('foot_yolo',)
 
 
 def ensure_models(names):
@@ -160,6 +163,8 @@ def ensure_models(names):
         model=_get_analyzer_locked()
         _load_models_locked(model,names)
         engine.update(status='就绪')
+    if 'foot_yolo' in names and model.yolo_backend=='cuda':
+        _start_trt_upgrade(model)
     return model
 
 
@@ -170,6 +175,76 @@ def get_analyzer():
         if fresh:
             engine.update(status='就绪')
         return model
+
+
+def _fast_trt_enabled():
+    return engine['mode']=='trt' and os.getenv('FEET_TRT_FAST','1')!='0'
+
+
+def _start_trt_upgrade(model):
+    """Load TensorRT YOLO in the background while CUDA keeps serving photos."""
+    global upgrading,upgrade_ms,upgrade_error,_upgrade_thread,_upgrade_generation
+    with _upgrade_guard:
+        if upgrading or analyzer is not model or model.yolo_backend!='cuda':
+            return False
+        # One attempt per resident model, including insufficient VRAM.
+        model.yolo_backend = None
+        upgrading=True
+        upgrade_ms=None
+        upgrade_error=None
+        _upgrade_generation+=1
+        generation=_upgrade_generation
+        thread=threading.Thread(target=_upgrade_to_trt,args=(model,generation),
+                                daemon=True,name='trt-upgrade')
+        _upgrade_thread=thread
+        thread.start()
+    return True
+
+
+def _upgrade_to_trt(model,generation):
+    global upgrading,upgrade_ms,upgrade_error
+    started=time.monotonic()
+    candidate=None
+    try:
+        import accelerator
+        from yolo_foot import FootYOLO
+        # Leave the first page to CUDA. Avoid building two engines alongside
+        # an active fine job, especially on small laptop GPUs.
+        time.sleep(2)
+        while state['running']:
+            if state.get('paused') or state.get('stage')!='quick':
+                raise RuntimeError('有手动或暂停任务，保留当前后端')
+            time.sleep(.25)
+        free=accelerator.free_vram()
+        minimum=int(os.getenv('FEET_TRT_MIN_FREE_MIB','2200'))
+        if free is None or free < minimum*1024**2:
+            available='未知' if free is None else f'{round(free/1024**2)} MiB'
+            raise RuntimeError(f'可用显存不足（{available}，至少需要 {minimum} MiB），保留当前后端')
+        candidate=FootYOLO(backend='trt',register=False)
+        if candidate.net.provider!='TensorRT':
+            raise RuntimeError('TensorRT 未接管 YOLO')
+        candidate.warmup()
+        if candidate.net.provider!='TensorRT':
+            raise RuntimeError('YOLO 预热期间发生降级')
+        with model._yolo_lock:
+            if (generation!=_upgrade_generation or engine['mode']!='trt'
+                    or analyzer is not model or not upgrading):
+                raise RuntimeError('模型状态已变化，放弃切换')
+            candidate.net.register=True
+            old=model.foot_yolo
+            model.__dict__['foot_yolo']=candidate
+            accelerator.providers[candidate.net.name]=candidate.net.provider
+        del old
+        print(f'[trt] YOLO 后台加载完成 · {round((time.monotonic()-started)*1000)} ms',flush=True)
+    except Exception as exc:
+        upgrade_error=f'{type(exc).__name__}: {exc}'
+        print(f'[trt] 后台加载跳过 · {upgrade_error}',flush=True)
+    finally:
+        candidate=None
+        gc.collect()
+        upgrade_ms=round((time.monotonic()-started)*1000)
+        with _upgrade_guard:
+            upgrading=False
 
 
 def warm():

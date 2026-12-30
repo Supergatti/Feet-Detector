@@ -240,10 +240,10 @@ def _classify_and_score(classifier, path, token, detection) -> dict:
         if f.get('side'):
             f['view'] = '侧面'
             f['parts'] = [p for p in f.get('parts', []) if p not in ('脚底', '脚背')]
-        if f.get('full') is False or (f.get('uncertain') and f.get('source') == 'DETR'):
+        if f.get('full') is False or (f.get('uncertain') and f.get('source') in ('DETR', 'YOLOv8x')):
             f['parts'] = []
             f['view'] = '不确定'
-        if f.get('sharp') is None or (f.get('uncertain') and f.get('source') == 'DETR'):
+        if f.get('sharp') is None or (f.get('uncertain') and f.get('source') in ('DETR', 'YOLOv8x')):
             f['wear'] = '不确定'
     union_mask = None
     if detection.get('pixels') and any('seg_quality' not in f for f in feet):
@@ -285,7 +285,7 @@ def _release_classifier() -> None:
 
 
 def _prepare_detect():
-    analyzer = core.ensure_models(('pose', 'fallback'))
+    analyzer = core.ensure_models(('pose', 'foot_yolo'))
     analyzer.checkpoint = core.check
     return analyzer
 
@@ -307,7 +307,7 @@ def _get_classifier():
 
 
 def _prepare_evaluate():
-    """The CPU classifier coexists with cached pose, DETR and SlimSAM sessions."""
+    """The CPU classifier coexists with cached pose, YOLO and SlimSAM sessions."""
     core.check()
     return _get_classifier()
 

@@ -3,7 +3,7 @@
 
 def predict(analyzer, preview):
     # Use the resident local foot model directly. No person prerequisite, pose or masks.
-    return analyzer.fallback(preview,preview_only=True)
+    return analyzer.detect_feet(preview)
 
 
 def detect_boxes(core, analyzer, row):
@@ -24,7 +24,7 @@ def detect_boxes(core, analyzer, row):
                  for v,scale,limit in zip(box,(sx,sy,sx,sy),(w,h,w,h))]
         if X<=x or Y<=y:
             continue
-        feet.append(dict(box=[x,y,X,Y],source='DETR',score=float(score),angle=None,
-                         partial=min(x,y,w-X,h-Y)==0,uncertain=bool(score<.50),
+        feet.append(dict(box=[x,y,X,Y],source='YOLOv8x',score=float(score),angle=None,
+                         partial=min(x,y,w-X,h-Y)==0,uncertain=bool(score<.65),
                          wear='待精检',view='待精检',parts=[],pixels=None,sharp=None))
     return feet

@@ -23,7 +23,7 @@ const TERMS = {
   view: { label: '观察方向', options: ['脚背', '脚底', '侧面', '后跟'] },
 };
 const MODEL_LABELS = {
-  yolox: '人体检测 · YOLOX', 'rtmw-dw-x-l': '姿态关键点 · RTMW', foot: '脚部备用检测 · DETR',
+  yolox: '人体检测 · YOLOX', 'rtmw-dw-x-l': '姿态关键点 · RTMW', footyolo: '脚部检测 · YOLOv8x',
   vision_encoder: '轮廓编码器 · SlimSAM', vision_encoder_sliced: '轮廓编码器 · SlimSAM 分块',
   vision_encoder_quantized: '轮廓编码器 · 量化', prompt_encoder_mask_decoder: '提示与蒙版解码',
   vision_model: '穿着与部位 · CLIP 视觉', text_model: '标签语义 · CLIP 文本',

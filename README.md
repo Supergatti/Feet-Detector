@@ -9,8 +9,9 @@
 ## 加速与启动
 
 - 在图库上方点击设备名称，主机可选 CUDA、TensorRT FP16 或 CPU。点击“应用并加载”保存选择。页面会显示各模型实际注册的首选推理后端，部分算子仍可能使用 CPU。
-- 启动时默认只加载本地 DETR 脚部检测器。预览从已校正方向的缩略图读取，置信度约 0.12 起保留为候选，低于 0.50 标为待确认。
-- 第一次手动精检按需加载 YOLOX、RTMW 和 SlimSAM。精检和粗检共用 DETR。
+- 自动粗检使用单类别脚部 YOLOv8x，缩略图等比例补边到 512×512。置信度阈值 0.50，低于 0.65 标待确认，NMS IoU 为 0.45。精检按 0.60 独立运行 YOLO，结合 YOLOX 人体检测和 RTMW 关键点定位，再调用 SlimSAM。阈值见 `yolo_foot.py`，更改粗检参数后同步更新 `gallery_jobs.QUICK_VERSION`。
+- 默认启动只预载脚部 YOLO。选 TensorRT 时先用 CUDA，后台等待粗检空闲，剩余显存至少 2200 MiB 才尝试加载 TensorRT。预热成功后切换并释放旧会话。手动作业或暂停时可能跳过本次升级。FEET_TRT_FAST=0 可直接加载 TensorRT。姿态模型按需加载，FEET_PRELOAD_POSE=1 可提前加载。
+- 新机器需将 [脚部权重](https://huggingface.co/vladmandic/yolo-detailers/blob/main/foot-yolov8x-v20.pt) 放在 `models/foot-yolov8x-v20.pt`，配置 Torch、ONNX、Ultralytics 8.3.229 后执行一次 `python export_foot_yolo.py`。也可以直接复制已生成的 `models/footyolo_v8x_512.onnx`，图库运行时只需要 ONNX 文件。
 - 若显卡正在供其他程序使用，可以在打开图库前设置 FEET_PRELOAD=0 关闭后台预加载，或设置 FEET_BACKEND=cpu。使用 FEET_BACKEND=cuda 或 trt 可覆盖保存的选择。关闭预加载后，模型会在首次任务开始时按需加载。
 
 ## 本地性能诊断
@@ -46,7 +47,7 @@ python profile_perf.py --image "E:\Test\DSC_4712.JPG" --repeat 3
 左侧切页、筛选和排序，右侧操作任务。中间区域显示照片。
 
 - **自动粗检** 单独缓存缩略图上的框，翻页替换等待中的队列。当前页先出结果，低分候选标为待确认。未检出不保证图片里没有脚。
-- **精细识别并分割** 选择当前图片、本页或全库。作业按点击时的范围处理所有未精检项，包括粗检未发现的图片。全库包含已索引的隐藏图片，不受筛选限制。重新检测时会融合姿态定位和直接检测结果，并保留未匹配的粗检框供复核。
+- **精细识别并分割** 选择当前图片、本页或全库。作业按点击时的范围处理所有未精检项，包括粗检未发现的图片。全库包含已索引的隐藏图片，不受筛选限制。重新检测时会融合姿态定位和直接检测结果，不回填未确认的粗检框。
 - **暂停、继续、停止** 在处理阶段之间生效。已提交的单次推理需要返回，已写入的结果会保留。停止后可再次选择精检范围以继续未完成项。
 - **仅重新分割** 使用已有精检定位，保留分类及手动评分。深度评价在美学图库和写真图录中单独发起。
 - 菜单中的强制重新分析会覆盖旧结果，普通浏览无需使用。
@@ -71,4 +72,4 @@ python profile_perf.py --image "E:\Test\DSC_4712.JPG" --repeat 3
 
 ## 模型来源
 
-人体及关键点使用本机已缓存的 [RTMLib / YOLOX 和 RTMW](https://github.com/Tau-J/rtmlib)。脚部直接检测使用 DETR。轮廓使用 [SlimSAM](https://huggingface.co/Xenova/slimsam-77-uniform)，分类使用 [CLIP ViT-B/32](https://huggingface.co/Xenova/clip-vit-base-patch32) 配合姿态几何规则。模型许可请查阅各自的模型卡和上游项目。
+人体及关键点使用本机已缓存的 [RTMLib / YOLOX 和 RTMW](https://github.com/Tau-J/rtmlib)。脚部直接检测使用 YOLOv8x。轮廓使用 [SlimSAM](https://huggingface.co/Xenova/slimsam-77-uniform)，分类使用 [CLIP ViT-B/32](https://huggingface.co/Xenova/clip-vit-base-patch32) 配合姿态几何规则。模型许可请查阅各自的模型卡和上游项目。

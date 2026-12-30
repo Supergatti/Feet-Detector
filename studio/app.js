@@ -68,7 +68,7 @@ const FILTER_GROUPS = {
 const MODEL_LABELS = {
   yolox: '人体检测 · YOLOX',
   'rtmw-dw-x-l': '姿态关键点 · RTMW',
-  foot: '脚部备用检测 · DETR',
+  footyolo: '脚部检测 · YOLOv8x',
   vision_encoder: '轮廓编码器',
   vision_encoder_quantized: '轮廓编码器（量化）',
   prompt_encoder_mask_decoder: '轮廓提示 / 掩码解码',

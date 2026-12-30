@@ -1,7 +1,9 @@
 import time
-from detector import Detector, MODELS
+from accelerator import MODELS
+from yolo_foot import FootYOLO, QUICK_CONF, FINE_CONF
 import gc
 import os
+import threading
 import numpy as np
 import cv2
 import accelerator
@@ -134,7 +136,7 @@ def candidates(im,poses,det,thorough=False):
     found = []
     for kp in poses:
         conf = float(kp[:,2].mean())
-        if conf<.38 or kp[0,2]<.35 or kp[3,2]<.32: continue
+        if conf<.50 or kp[0,2]<.40 or kp[3,2]<.40: continue
         a,b,c,h = kp[:,:2]
         tip = (b+c)/2
         vec = tip-h
@@ -160,14 +162,12 @@ def candidates(im,poses,det,thorough=False):
                           uncertain=bool(conf<.55 or not full)))
     if thorough or not found:
         for score,box in det(im):
-            if score < (.16 if thorough else (.62 if poses else .20)): break
-            if any(overlap(box,item['box'])>.5 for item in found): continue
+            if score < FINE_CONF or any(overlap(box,item['box'])>.5 for item in found):
+                continue
             x,y,X,Y = box
-            if score<.5:
-                pad = int(.23*max(X-x,Y-y))
-                box = [max(0,x-pad),max(0,y-pad),min(im.width,X+pad),min(im.height,Y+pad)]
-            found.append(dict(box=box,source='DETR',score=score,partial=min(x,y,im.width-X,im.height-Y)==0,angle=None,uncertain=score<.72))
-            if not thorough and len(found)>=4: break
+            found.append(dict(box=box,source='YOLOv8x',score=score,
+                              partial=min(x,y,im.width-X,im.height-Y)==0,
+                              angle=None,uncertain=score<.72))
     return found
 
 def sharpness(crop,mask):
@@ -191,9 +191,11 @@ def sharpness(crop,mask):
 
 class Analyzer:
     checkpoint = staticmethod(lambda: None)
-    def __init__(self, warm_pose=True):
+    def __init__(self, warm_pose=True, yolo_backend=None):
         self.timings = {}
         self.enrich = False
+        self.yolo_backend = yolo_backend
+        self._yolo_lock = threading.RLock()
         if warm_pose:
             _ = self.pose
 
@@ -209,8 +211,12 @@ class Analyzer:
         gc.collect()
 
     @cached_property
-    def fallback(self):
-        return Detector()
+    def foot_yolo(self):
+        return FootYOLO(backend=self.yolo_backend)
+
+    def detect_feet(self, image, threshold=QUICK_CONF):
+        with self._yolo_lock:
+            return self.foot_yolo(image, threshold)
 
     @cached_property
     def segment(self):
@@ -225,13 +231,12 @@ class Analyzer:
         start = time.monotonic()
         poses = self.pose(im, self.checkpoint)
         self.checkpoint()
-        result = candidates(im,poses,lambda image:self.fallback(image),thorough)
+        result = candidates(im,poses,lambda image:self.detect_feet(image,FINE_CONF),thorough)
         self.timings = dict(detect=round((time.monotonic()-start)*1000))
         self.checkpoint()
         return result
 
-    def analyze_path(self,path,output,reader,fine_hints=None):
-        fine = fine_hints is not None
+    def analyze_path(self,path,output,reader,fine=False):
         # Most camera JPEGs can be decoded at reduced resolution by libjpeg.
         # Use native pixels for all mask and focus measurements on positive hits.
         with Image.open(path) as src:
@@ -245,10 +250,10 @@ class Analyzer:
             return self.analyze(reader(path)[0],output)
         native = reader(path)[0] if preview is None else None
         source = native if preview is None else preview
-        # Fine mode checks DETR even if the pose estimator already found one foot.
+        # Fine mode checks YOLO even if the pose estimator already found one foot.
         found=self.locate(source,thorough=fine)
         self.checkpoint()
-        if not found and not fine_hints:
+        if not found:
             return dict(status='未检出',feet=[],pixels=0,percent=0,segmented=True,
                         fine_only=fine)
         im = native if native is not None else reader(path)[0]
@@ -259,9 +264,6 @@ class Analyzer:
             entry['box']=[round(pos*scale) for pos,scale in zip(entry['box'],(sx,sy,sx,sy))]
         if not fine:
             return self.analyze(im,output,found)
-        for hint in fine_hints:
-            if not any(overlap(hint['box'],f['box'])>.55 for f in found):
-                found.append(dict(hint,uncertain=True))
         for f in found:
             f.update(parts=[],wear='待评价',view='待评价')
         self.checkpoint()
@@ -293,9 +295,9 @@ class Analyzer:
             if foot.get('side'):
                 foot['view'] = '侧面'
                 foot['parts'] = [p for p in foot['parts'] if p not in ('脚底','脚背')]
-            if foot.get('full') is False or (foot['uncertain'] and foot['source'] =='DETR'):
+            if foot.get('full') is False or (foot['uncertain'] and foot['source'] in ('DETR','YOLOv8x')):
                 foot.update(parts=[],view='不确定')
-            if foot['sharp'] is None or (foot['uncertain'] and foot['source'] =='DETR'):
+            if foot['sharp'] is None or (foot['uncertain'] and foot['source'] in ('DETR','YOLOv8x')):
                 foot['wear']='不确定'
         if self.enrich:
             from studio_scoring import apply_surface_metrics

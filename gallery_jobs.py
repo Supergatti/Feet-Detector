@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 
-QUICK_VERSION = 'preview-1'
+QUICK_VERSION = 'foot-yolov8x-512-50-v1'
 
 
 def quick_job(core, page):
@@ -14,7 +14,7 @@ def quick_job(core, page):
     try:
         core.check()
         started = time.monotonic()
-        analyzer = core.ensure_models(('fallback',))
+        analyzer = core.ensure_models(('foot_yolo',))
         load_ms = round((time.monotonic()-started)*1000)
         core.state.update(phase='快速识别中')
         for index, image_id in enumerate(page,1):
@@ -121,7 +121,7 @@ def run_fine(core,pipeline,targets):
     try:
         started=time.monotonic()
         core.check()
-        model=core.ensure_models(('fallback',))
+        model=core.ensure_models(('foot_yolo',))
         core.check()
         model=core.ensure_models(('pose',))
         core.check()
@@ -132,9 +132,8 @@ def run_fine(core,pipeline,targets):
             core.check()
             core.state.update(total=index,phase='精细识别与分割')
             with core.db() as db:
-                row=db.execute("""SELECT i.path,i.stamp,q.result FROM images i
-                    LEFT JOIN quick_boxes q ON q.image_id=i.id AND q.token=i.token AND q.version=?
-                    WHERE i.id=? AND i.token=? AND i.active=1""",(QUICK_VERSION,image_id,token)).fetchone()
+                row=db.execute("""SELECT path,stamp FROM images
+                    WHERE id=? AND token=? AND active=1""",(image_id,token)).fetchone()
             if not row:
                 continue
             path=Path(row['path'])
@@ -143,8 +142,7 @@ def run_fine(core,pipeline,targets):
                 if path.is_symlink() or not path.resolve().is_relative_to(core.ROOT) or core.stamp(path)!=row['stamp']:
                     raise ValueError('原图已变化，请刷新图库')
                 began=time.monotonic()
-                hints=json.loads(row['result'])['feet'] if row['result'] else []
-                result=model.analyze_path(path,tmp,core.read_image,fine_hints=hints)
+                result=model.analyze_path(path,tmp,core.read_image,fine=True)
                 core.check()
                 write=time.monotonic()
                 if core.stamp(path)!=row['stamp']:
