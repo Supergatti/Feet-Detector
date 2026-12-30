@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Feet Detector · 本地图库</title><link rel="stylesheet" href="/ui/style.css?v=51"><script defer src="/shared/live.js?v=51"></script><script defer src="/ui/main.js?v=51"></script><script defer src="/ui/dashboard.js?v=51"></script></head>
+<title>Feet Detector · 本地图库</title><link rel="stylesheet" href="/ui/style.css?v=51"><script defer src="/shared/live.js?v=54"></script><script defer src="/ui/main.js?v=54"></script><script defer src="/ui/dashboard.js?v=54"></script></head>
 <body>
 <header>
 <div class="brand"><i data-icon="mark"></i>Feet Detector <small>v0.4</small></div>
@@ -33,7 +33,9 @@
 <main><div id="scroll"><div id="grid"></div><div id="empty" hidden>没有匹配的图片</div></div>
 </main>
 <aside id="right"><section class="fine-desk" aria-label="精细识别与分割">
-  <div class="fine-title"><strong>精细识别与分割</strong><span id="fineCount"></span></div>
+  <div class="fine-title"><strong>识别与分割</strong><span id="fineCount"></span></div>
+  <small id="fineReason" role="status" hidden></small>
+  <button type="button" id="quickAll" disabled>粗检全部</button>
   <button type="button" id="finePage">精细识别并分割本页</button>
   <div class="fine-pair"><button id="fineOne">仅当前图片</button><button id="fineAll" title="包含当前目录下所有未精检图片，包含隐藏图片">精检并分割全库</button></div>
   <small>粗检未发现的图片也会复查，跳过已有精检结果。</small>

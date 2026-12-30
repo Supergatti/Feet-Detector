@@ -12,8 +12,8 @@
     } catch (e) {}
   </script>
   <link rel="stylesheet" href="/vellum/style.css?v=51">
-  <script defer src="/shared/live.js?v=51"></script>
-  <script defer src="/vellum/app.js?v=51"></script>
+  <script defer src="/shared/live.js?v=54"></script>
+  <script defer src="/vellum/app.js?v=54"></script>
 </head>
 <body>
   <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -201,7 +201,9 @@
 
     <aside class="side right-side" id="rightSide">
       <section class="fine-desk" aria-label="精细识别与分割">
-  <div class="fine-title"><strong>精细识别与分割</strong><span id="fineCount"></span></div>
+  <div class="fine-title"><strong>识别与分割</strong><span id="fineCount"></span></div>
+  <small id="fineReason" role="status" hidden></small>
+  <button type="button" id="quickAll" disabled>粗检全部</button>
   <button type="button" id="finePage">精细识别并分割本页</button>
   <div class="fine-pair"><button id="fineOne">仅当前图片</button><button id="fineAll" title="包含当前目录下所有未精检图片，包含隐藏图片">精检并分割全库</button></div>
   <small>粗检未发现的图片也会复查，跳过已有精检结果。</small>
@@ -282,7 +284,7 @@
         <div><kbd>/</kbd><span>聚焦检索</span></div>
       </div>
       <p><strong>精细识别与分割</strong> 使用原图重新定位并生成蒙版。可选择当前图片、本页或全库，已完成的项目会跳过。</p>
-      <p><strong>自动粗检</strong> 浏览时只在缩略图上定位候选区域。虚线表示置信度较低。翻页时会替换尚未处理的候选队列。</p>
+      <p><strong>自动粗检</strong> 缩略图上结合脚部检测和人体姿态补框。大图中点检测框可优先检测，点蒙版可直接精检分割。虚线表示置信度较低。翻页时会替换尚未处理的候选队列。</p>
       <p><strong>仅重分割：</strong>保留已有检测框、分类和手动评分，只重新生成蒙版、像素与清晰度。</p>
       <p><strong>分寸：</strong>所有分数是本地图像的启发式指标，不是审美真值；可在右侧「档案」里逐张微调，或恢复自动分。</p>
     </div>

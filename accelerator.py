@@ -59,6 +59,27 @@ def options():
     opts.log_severity_level=3
     return opts
 
+def engine_directory(path):
+    name = path.stem.split('_')[0]
+    if name in ('vision', 'text', 'prompt'):
+        name = path.stem
+    return ENGINE/f'{name}-{path.stat().st_size}-{ort.__version__}'
+
+
+def engine_snapshot(path):
+    # Timing files alone cannot be loaded as engines. ORT validates the
+    # actual graph, device and engine compatibility when opening the session.
+    try:
+        result = {}
+        for file in engine_directory(path).glob('*_fp16_sm*.engine'):
+            stat = file.stat()
+            if stat.st_size and file.is_file():
+                result[file.name] = (stat.st_size, stat.st_mtime_ns)
+        return result
+    except OSError:
+        return {}
+
+
 class Session:
     def __init__(self,path, gpu=True, trt=False, backend=None, register=True):
         self.path=Path(path)
@@ -91,7 +112,7 @@ class Session:
                         if os.name=='nt':
                             for name in ('nvinfer_10','nvinfer_plugin_10','nvonnxparser_10'):
                                 _handles.append(ctypes.WinDLL(name+'.dll'))
-                        directory=ENGINE/f'{self.name}-{self.path.stat().st_size}-{ort.__version__}'
+                        directory=engine_directory(self.path)
                         directory.mkdir(exist_ok=True,parents=True)
                         config=dict(trt_engine_cache_enable=True,trt_engine_cache_path=str(directory),
                             trt_timing_cache_enable=True,trt_timing_cache_path=str(directory),

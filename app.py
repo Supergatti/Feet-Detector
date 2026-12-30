@@ -114,15 +114,47 @@ PRELOAD_LABELS = {
 }
 
 
+@contextmanager
+def engine_step(label, background=False):
+    field = 'upgrade_phase' if background else 'status'
+    engine[field] = label
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        ms = round((time.monotonic()-started)*1000)
+        # Publish a new mapping so HTTP readers never see an in-place mutation.
+        with _upgrade_guard:
+            engine['steps'] = {**engine.get('steps', {}), label:ms}
+        print(f'[engine] {label} · {ms} ms', flush=True)
+
+
+def record_cache(before, detector):
+    import accelerator
+    from yolo_foot import MODEL_PATH
+    after = accelerator.engine_snapshot(MODEL_PATH)
+    if detector.net.provider != 'TensorRT':
+        result = f'TensorRT 不可用，已使用 {detector.net.provider}'
+    elif not after:
+        result = '未发现已保存的引擎'
+    elif before == after:
+        result = '已有引擎，缓存文件未改写'
+    else:
+        result = '引擎缓存已更新' if before else '已生成引擎缓存'
+    engine['cache_status'] = result
+    print(f'[engine] YOLO · {result}', flush=True)
+
+
 def _get_analyzer_locked():
     global analyzer
     if analyzer is None:
         engine.update(status='初始化识别引擎')
         try:
-            import accelerator
-            accelerator.BACKEND=engine['mode']
-            from vision import Analyzer
-            model=Analyzer(warm_pose=False,yolo_backend='cuda' if _fast_trt_enabled() else None)
+            with engine_step('初始化识别引擎'):
+                import accelerator
+                accelerator.BACKEND=engine['mode']
+                from vision import Analyzer
+                model=Analyzer(warm_pose=False)
             model.enrich=app.config.get('STUDIO_METRICS',False)
             analyzer=model
         except Exception:
@@ -142,8 +174,36 @@ def _load_models_locked(model,names):
         for name in names:
             if name in vars(model):
                 continue
-            engine.update(status=PRELOAD_LABELS.get(name,'加载模型'))
-            getattr(model,name)
+            label = PRELOAD_LABELS.get(name,'加载模型')
+            if name == 'foot_yolo':
+                import accelerator
+                from yolo_foot import MODEL_PATH
+                backend = engine['mode']
+                before = {}
+                if backend == 'trt':
+                    with engine_step('检查 TensorRT 缓存'):
+                        before = accelerator.engine_snapshot(MODEL_PATH)
+                    if before:
+                        label = '加载 TensorRT 缓存'
+                    elif _fast_trt_enabled():
+                        backend = 'cuda'
+                        engine['cache_status'] = '未找到引擎，先使用 CUDA'
+                    else:
+                        label = '构建 TensorRT 引擎'
+                if backend != 'trt':
+                    label = '加载 YOLO · '+backend.upper()
+                model.yolo_backend = backend
+            with engine_step(label):
+                loaded = getattr(model,name)
+            if name in ('foot_yolo','pose'):
+                try:
+                    with engine_step('预热 YOLO' if name=='foot_yolo' else '预热人体与关键点'):
+                        loaded.warmup()
+                except Exception:
+                    model.__dict__.pop(name,None)
+                    raise
+                if name == 'foot_yolo' and backend == 'trt':
+                    record_cache(before,loaded)
     except Exception:
         engine.update(status='加载失败')
         raise
@@ -151,8 +211,8 @@ def _load_models_locked(model,names):
 
 
 def preload_names():
-    # Optional eager pose is for hosts with extra VRAM. Never preload segmentation or CLIP.
-    if os.getenv('FEET_PRELOAD_POSE')=='1':
+    # Leave segmentation and classification lazy.
+    if os.getenv('FEET_PRELOAD_POSE','1')!='0':
         return ('foot_yolo','pose')
     return ('foot_yolo',)
 
@@ -163,7 +223,7 @@ def ensure_models(names):
         model=_get_analyzer_locked()
         _load_models_locked(model,names)
         engine.update(status='就绪')
-    if 'foot_yolo' in names and model.yolo_backend=='cuda':
+    if 'foot_yolo' in names and _fast_trt_enabled() and model.yolo_backend=='cuda':
         _start_trt_upgrade(model)
     return model
 
@@ -190,6 +250,7 @@ def _start_trt_upgrade(model):
         # One attempt per resident model, including insufficient VRAM.
         model.yolo_backend = None
         upgrading=True
+        engine['upgrade_phase']='检查可用显存'
         upgrade_ms=None
         upgrade_error=None
         _upgrade_generation+=1
@@ -208,25 +269,26 @@ def _upgrade_to_trt(model,generation):
     try:
         import accelerator
         from yolo_foot import FootYOLO
-        # Leave the first page to CUDA. Avoid building two engines alongside
-        # an active fine job, especially on small laptop GPUs.
-        time.sleep(2)
-        while state['running']:
-            if state.get('paused') or state.get('stage')!='quick':
-                raise RuntimeError('有手动或暂停任务，保留当前后端')
-            time.sleep(.25)
-        free=accelerator.free_vram()
+        from yolo_foot import MODEL_PATH
+        # Only the cache-miss path needs simultaneous CUDA and TRT sessions.
+        with engine_step('检查可用显存', background=True):
+            free=accelerator.free_vram()
         minimum=int(os.getenv('FEET_TRT_MIN_FREE_MIB','2200'))
         if free is None or free < minimum*1024**2:
             available='未知' if free is None else f'{round(free/1024**2)} MiB'
             raise RuntimeError(f'可用显存不足（{available}，至少需要 {minimum} MiB），保留当前后端')
-        candidate=FootYOLO(backend='trt',register=False)
+        before=accelerator.engine_snapshot(MODEL_PATH)
+        phase='后台加载 TensorRT 缓存' if before else '后台构建 TensorRT 引擎'
+        with engine_step(phase, background=True):
+            candidate=FootYOLO(backend='trt',register=False)
         if candidate.net.provider!='TensorRT':
             raise RuntimeError('TensorRT 未接管 YOLO')
-        candidate.warmup()
+        with engine_step('后台预热 TensorRT', background=True):
+            candidate.warmup()
         if candidate.net.provider!='TensorRT':
             raise RuntimeError('YOLO 预热期间发生降级')
-        with model._yolo_lock:
+        record_cache(before,candidate)
+        with engine_step('切换至 TensorRT', background=True), model._yolo_lock:
             if (generation!=_upgrade_generation or engine['mode']!='trt'
                     or analyzer is not model or not upgrading):
                 raise RuntimeError('模型状态已变化，放弃切换')
@@ -244,6 +306,7 @@ def _upgrade_to_trt(model,generation):
         gc.collect()
         upgrade_ms=round((time.monotonic()-started)*1000)
         with _upgrade_guard:
+            engine['upgrade_phase']=''
             upgrading=False
 
 
@@ -477,7 +540,7 @@ def detect(scope,ids):
                         continue
                 state.update(total=state['total']+1,phase=label if analyzer is not None else '加载模型')
                 load_started=time.monotonic()
-                model=get_analyzer()
+                model=ensure_models(('foot_yolo','pose'))
                 model.checkpoint=check
                 model.timings={}
                 load_ms=round((time.monotonic()-load_started)*1000)
@@ -621,7 +684,7 @@ def switch_known():
 
 @app.post('/api/engine')
 def set_engine():
-    global analyzer
+    global analyzer,upgrade_error,upgrade_ms,warm_ms,warm_errors
     if not networking.local(): abort(403)
     mode=request.json.get('mode')
     if mode not in ('cpu','cuda','trt'): abort(400)
@@ -633,7 +696,9 @@ def set_engine():
                 analyzer=None
                 if 'studio_pipeline' in sys.modules:
                     sys.modules['studio_pipeline']._release_classifier()
-                engine.update(mode=mode,status='等待加载')
+                engine.update(mode=mode,status='等待加载',steps={},cache_status='',upgrade_phase='')
+                upgrade_error=upgrade_ms=warm_ms=None
+                warm_errors=[]
                 module=sys.modules.get('accelerator')
                 if module:
                     module.providers.clear()

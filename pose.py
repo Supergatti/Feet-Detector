@@ -10,6 +10,11 @@ class Pose:
         self.yolo = session('yolox*.onnx')
         self.rtm = session('rtmw*.onnx')
 
+    def warmup(self):
+        # A blank frame contains no people, so exercise the keypoint net directly.
+        self.yolo.run(None, {'input':np.full((1,3,640,640),114,np.float32)})
+        self.rtm.run(None, {'input':np.zeros((1,3,256,192),np.float32)})
+
     def __call__(self, im, check=lambda: None):
         scale = 640 / max(im.size)
         img = np.asarray(im.resize(tuple(max(1,round(d*scale)) for d in im.size),reducing_gap=2.0))

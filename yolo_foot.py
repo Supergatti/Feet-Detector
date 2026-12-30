@@ -3,6 +3,7 @@ import cv2
 import numpy as np
 from accelerator import MODELS, Session
 
+MODEL_PATH = MODELS/'footyolo_v8x_512.onnx'
 SIZE = 512
 QUICK_CONF = .50
 FINE_CONF = .60
@@ -11,7 +12,7 @@ NMS_IOU = .45
 
 class FootYOLO:
     def __init__(self, backend=None, register=True):
-        self.net = Session(MODELS/'footyolo_v8x_512.onnx', trt=True,
+        self.net = Session(MODEL_PATH, trt=True,
                            backend=backend, register=register)
 
     def infer(self, batch):

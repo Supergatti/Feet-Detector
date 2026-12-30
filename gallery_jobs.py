@@ -1,11 +1,12 @@
 """Page previews are a separate cache. They never satisfy a segmentation request."""
+from collections import OrderedDict
 import json
 from pathlib import Path
 import sys
 import threading
 import time
 
-QUICK_VERSION = 'foot-yolov8x-512-50-v1'
+QUICK_VERSION = 'foot-yolov8x-512-50-pose-v2'
 
 
 def quick_job(core, page):
@@ -14,9 +15,9 @@ def quick_job(core, page):
     try:
         core.check()
         started = time.monotonic()
-        analyzer = core.ensure_models(('foot_yolo',))
+        analyzer = core.ensure_models(('foot_yolo','pose'))
         load_ms = round((time.monotonic()-started)*1000)
-        core.state.update(phase='快速识别中')
+        core.state.update(phase='全库粗检中' if core.state.get('stage')=='quick_all' else '快速识别中')
         for index, image_id in enumerate(page,1):
             core.check()
             core.state.update(total=index)
@@ -56,7 +57,8 @@ def quick_job(core, page):
             except Exception as exc:
                 core.failure(path.name,exc)
         core.check()
-        core.state.update(phase='粗检完成' if not core.state['errors'] else '粗检部分失败')
+        label = '全库粗检' if core.state.get('stage')=='quick_all' else '粗检'
+        core.state.update(phase=label+('完成' if not core.state['errors'] else '部分失败'))
     except InterruptedError:
         core.state.update(phase='已停止')
     except Exception as exc:
@@ -64,6 +66,32 @@ def quick_job(core, page):
         core.state.update(phase='粗检失败')
     finally:
         core.state.update(running=False,paused=False)
+
+
+class FineQueue:
+    """Keep manual scope fixed but let the viewer move a pending photo first."""
+    def __init__(self, targets):
+        self.pending = OrderedDict(targets)
+        self.current = None
+        self.lock = threading.Lock()
+
+    def prioritize(self, image_id):
+        with self.lock:
+            if image_id == self.current:
+                return True
+            if image_id not in self.pending:
+                return False
+            self.pending.move_to_end(image_id, last=False)
+            return True
+
+    def __iter__(self):
+        while True:
+            with self.lock:
+                if not self.pending:
+                    self.current = None
+                    return
+                self.current, token = self.pending.popitem(last=False)
+            yield self.current, token
 
 
 def start_fine(core,data):
@@ -78,6 +106,13 @@ def start_fine(core,data):
     with core.lock:
         if data.get('root')!=str(core.ROOT):
             raise ValueError('图库已切换，请刷新')
+        if data.get('priority') and core.state['running']:
+            if core.stop.is_set() or core.state.get('paused'):
+                raise ValueError('请先继续暂停的任务或等待停止完成')
+            if scope == 'one' and core.state.get('stage') == 'fine':
+                if core.fine_queue.prioritize(ids[0]):
+                    return
+                raise ValueError('这张图片不在当前精检队列中或已处理')
         if core.state['running'] and core.state.get('stage')!='quick':
             raise ValueError('请先停止当前任务')
         if core.warming:
@@ -113,7 +148,8 @@ def start_fine(core,data):
                           phase='准备精细识别')
         with core.result_ready:
             core.result_ready.notify_all()
-        core.worker=threading.Thread(target=run_fine,args=(core,pipeline,targets),daemon=True)
+        core.fine_queue = FineQueue(targets)
+        core.worker=threading.Thread(target=run_fine,args=(core,pipeline,core.fine_queue),daemon=True)
         core.worker.start()
 
 

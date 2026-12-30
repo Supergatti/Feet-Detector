@@ -202,7 +202,9 @@ class Analyzer:
     @cached_property
     def pose(self):
         from pose import Pose
-        return Pose()
+        # Fast-start mode avoids synchronous TensorRT builds for both pose networks.
+        fast = accelerator.BACKEND == 'trt' and os.getenv('FEET_TRT_FAST','1') != '0'
+        return Pose(backend='cuda' if fast else None)
 
     def unload(self, *names):
         """Drop cached models so their GPU arenas can be reclaimed before another stage loads."""

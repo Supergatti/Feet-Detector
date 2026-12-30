@@ -554,14 +554,11 @@ function updateChrome() {
   if (actual === 'TensorRT' || actual === 'CUDA') label = `${actual} 加速`;
   else if (actual === 'CPU') label = 'CPU 推理';
   else label = serverEngine.status || '引擎等待';
-  if (serverEngine.upgrading) label += ' · TRT 准备中';
+  label = engineCaption(serverEngine,label);
   if (serverEngine.fallback && serverEngine.fallback.length) label += ' · 降级';
   $('engineLabel').textContent = label;
   $('engineBtn').classList.toggle('gpu', actual === 'TensorRT' || actual === 'CUDA');
-  $('engineBtn').title = '推理引擎' + (serverEngine.status ? ' · ' + serverEngine.status : '')
-    + (serverEngine.upgrading ? ' · TensorRT 后台加载中（当前使用 CUDA）' : '')
-    + (serverEngine.upgrade_error ? ' · TensorRT 后台加载跳过: ' + serverEngine.upgrade_error : '')
-    + (serverEngine.fallback && serverEngine.fallback.length ? ' · 已降级: ' + serverEngine.fallback.join('、') : '');
+  $('engineBtn').title = engineDetails(serverEngine);
 
   $('networkBtn').title = isHost ? '局域网配对' : '退出局域网配对';
   $('syncMeta').textContent = currentImport.running ? `整理中 · 已发现 ${(currentImport.done || 0).toLocaleString('zh-CN')} 张` : `已编目 ${state.items.length.toLocaleString('zh-CN')} 件`;
@@ -569,11 +566,8 @@ function updateChrome() {
   if (!editingEngine && serverEngine.mode) {
     if ($('engineMode').value !== serverEngine.mode) $('engineMode').value = serverEngine.mode;
   }
-  let statusText = serverEngine.status || '等待加载';
-  if (serverEngine.warming) statusText += ' · 正在预热模型…';
-  if (serverEngine.upgrading) statusText += ' · TensorRT 后台加载中（当前使用 CUDA）';
-  if (serverEngine.fallback && serverEngine.fallback.length) statusText += ' · 已降级: ' + serverEngine.fallback.join('、');
-  $('engineStatus').textContent = statusText;
+  $('engineStatus').style.whiteSpace='pre-line';
+  $('engineStatus').textContent=engineDetails(serverEngine);
   const rows = Object.entries(serverEngine.providers || {}).map(([name, provider]) => `<div class="provider-row"><span>${esc(MODEL_LABELS[name] || name)}</span><span>${esc(provider)}</span></div>`).join('');
   $('providerList').innerHTML = rows || `<div class="provider-row"><span>模型状态</span><span>${esc(serverEngine.status || '等待加载')}</span></div>`;
   const modalBusy = !isHost || !!job.running || !!serverEngine.warming || !!serverEngine.upgrading;
@@ -821,6 +815,9 @@ function syncLbStars() {
   const rating = (state.current && state.current.rating) || 0;
   for (const b of $('lbStars').children) b.classList.toggle('on', +b.dataset.star <= rating);
 }
+function requestMode(mode) {
+  live.viewerModeClick(state.current,mode,()=>state.current,setMode);
+}
 function setMode(mode) {
   const item = state.current;
   if (!item) return;
@@ -830,7 +827,7 @@ function setMode(mode) {
   $('viewerOverlay').innerHTML = overlay(item, mode);
   for (const b of $('viewerDock').querySelectorAll('[data-mode]')) {
     b.classList.toggle('active', b.dataset.mode === viewerMode);
-    b.disabled = b.dataset.mode === 'mask' ? !item.pixels : b.dataset.mode === 'box' ? !(item.feet || []).length : false;
+    b.disabled = false;
   }
 }
 function fitScale() {
@@ -886,6 +883,7 @@ function openViewer(mode = 'none') {
   fit();
 }
 function closeViewer() {
+  live.cancelView();
   $('viewer').hidden = true;
   $('viewerImg').removeAttribute('src');
   $('viewerOverlay').innerHTML = '';
@@ -1088,7 +1086,7 @@ $('lbFav').addEventListener('click', () => { if (state.current) updateItem(state
 $('viewerDock').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.dataset.mode) setMode(b.dataset.mode);
+  if (b.dataset.mode) requestMode(b.dataset.mode);
 });
 $('zoomOut').addEventListener('click', () => zoomTo(scale / 1.3));
 $('zoomIn').addEventListener('click', () => zoomTo(scale * 1.3));
@@ -1138,8 +1136,8 @@ window.addEventListener('keydown', (e) => {
     else if (k === 'ArrowLeft' || k === 'ArrowRight') { e.preventDefault(); move(k === 'ArrowRight' ? 1 : -1); }
     else if (k === ' ') { e.preventDefault(); if (state.current) updateItem(state.current, { fav: state.current.fav ? 0 : 1 }); }
     else if (/^[0-5]$/.test(k)) { e.preventDefault(); if (state.current) updateItem(state.current, { rating: +k }); }
-    else if (k.toLowerCase() === 'b') { e.preventDefault(); setMode(viewerMode === 'box' ? 'none' : 'box'); }
-    else if (k.toLowerCase() === 'm') { e.preventDefault(); setMode(viewerMode === 'mask' ? 'none' : 'mask'); }
+    else if (k.toLowerCase() === 'b') { e.preventDefault(); requestMode(viewerMode === 'box' ? 'none' : 'box'); }
+    else if (k.toLowerCase() === 'm') { e.preventDefault(); requestMode(viewerMode === 'mask' ? 'none' : 'mask'); }
     else if (k.toLowerCase() === 'f') { e.preventDefault(); toggleFullscreen(); }
     return;
   }

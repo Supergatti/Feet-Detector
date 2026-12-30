@@ -210,7 +210,7 @@ function zoom(z,x=innerWidth/2,y=innerHeight/2){
 }
 function showMode(k){
  mode=k;$('overlays').innerHTML=overlay(current,k);
- document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.disabled=b.dataset.mode==='mask'?!current.pixels:b.dataset.mode==='box'&&!current.feet.length});
+ document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.disabled=false});
 }
 function heart(){if(current){$('vheart').innerHTML=icon('heart');$('vheart').classList.toggle('liked',!!current.fav)}}
 function openViewer(k='none'){
@@ -218,7 +218,7 @@ function openViewer(k='none'){
  $('viewer').hidden=false;$('title').textContent=current.name;$('pos').textContent=(shown.indexOf(current)+1)+' / '+shown.length;
  $('full').src=asset(current,'original');heart();showMode(k);fit();
 }
-function closeViewer(){$('viewer').hidden=true;$('full').removeAttribute('src');if(document.fullscreenElement)document.exitFullscreen();reveal()}
+function closeViewer(){live.cancelView();$('viewer').hidden=true;$('full').removeAttribute('src');if(document.fullscreenElement)document.exitFullscreen();reveal()}
 function move(step){
  if(!shown.length)return;
  const next=shown[(shown.indexOf(current)+step+shown.length)%shown.length];
@@ -230,7 +230,7 @@ function fullscreen(){if(document.fullscreenElement)document.exitFullscreen();el
 on('close',closeViewer);on('prev',()=>move(-1));on('next',()=>move(1));on('screen',fullscreen);
 on('minus',()=>zoom(scale/1.3));on('plus',()=>zoom(scale*1.3));on('fit',fit);on('zoom',()=>scale===1?fit():zoom(1));
 on('vheart',()=>update(current,{fav:1-current.fav}));
-document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>showMode(b.dataset.mode));
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>live.viewerModeClick(current,b.dataset.mode,()=>current,showMode));
 $('stage').onwheel=e=>{e.preventDefault();zoom(scale*(e.deltaY<0?1.2:1/1.2),e.clientX,e.clientY)};
 $('stage').ondblclick=e=>scale===1?fit():zoom(1,e.clientX,e.clientY);
 $('stage').onpointerdown=e=>{drag=[e.clientX-dx,e.clientY-dy];$('stage').setPointerCapture(e.pointerId)};

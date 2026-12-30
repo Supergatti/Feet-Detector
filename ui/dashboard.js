@@ -25,12 +25,12 @@ function updatePanel(){
  const upgrading=!!serverEngine.upgrading;
  const gpu=Object.values(serverEngine.providers||{});
  const actual=gpu.includes('TensorRT')?'TensorRT':gpu.includes('CUDA')?'CUDA':gpu.length?'CPU':serverEngine.status;
- $('engineInfo').textContent=actual+(upgrading?' · TRT 准备中':'')+(serverEngine.fallback?.length?' · 已降级':'');
- $('engineInfo').title='推理设备与加速设置';
+ $('engineInfo').textContent=engineCaption(serverEngine,actual)+(serverEngine.fallback?.length?' · 已降级':'');
+ $('engineInfo').title=engineDetails(serverEngine);
  $('engineInfo').classList.toggle('gpu',actual==='TensorRT'||actual==='CUDA');
  $('networkBtn').textContent=isHost?'局域网':'退出配对';
  $('importInfo').textContent=loading?'导入中 · '+currentImport.done+' 张':currentImport.phase+' · '+items.length+' 张';
- const remaining=job.stage==='resegment'||job.scope==='page'?Math.max(0,job.expected-job.done):
+ const remaining=job.stage==='quick_all'||job.stage==='resegment'||job.scope==='page'?Math.max(0,job.expected-job.done):
                   job.scope==='force'?Math.max(0,items.length-job.done):pending;
  let detail=job.running?(job.paused?'已暂停':job.phase)+' · 完成 '+job.done+' 张':warming?'模型预热中 · '+(serverEngine.status||'加载模型'):job.phase==='就绪'?'自动粗检已开启':job.phase;
  if(job.running&&job.seconds>0){
@@ -61,7 +61,8 @@ function updatePanel(){
   item.textContent=model+'　'+label;
   $('providerList').append(item);
  }
- $('deviceStatus').textContent=serverEngine.status+(upgrading?' · TensorRT 后台加载中（当前使用 CUDA）':'')+(serverEngine.fallback.length?' · 已降级 '+serverEngine.fallback.join('、'):'');
+ $('deviceStatus').style.whiteSpace='pre-line';
+ $('deviceStatus').textContent=engineDetails(serverEngine);
  $('warm').disabled=job.running||serverEngine.warming||upgrading;
  $('mode').disabled=!isHost||job.running||serverEngine.warming||upgrading;
  $('warm').hidden=!isHost;
