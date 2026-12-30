@@ -145,7 +145,7 @@ function engineDetails(e) {
 const ENGINE_CARDS = [
   { mode: 'cpu',  badge: '默认 · 零依赖', title: '标准模式（CPU）', desc: '任何电脑都能直接流畅运行，不占用显卡资源。' },
   { mode: 'cuda', badge: '推荐 · 提速 5–10×', title: '显卡加速（CUDA）', desc: '检测 NVIDIA 显卡环境并一键启用，大幅加快看图与识别速度。' },
-  { mode: 'trt',  badge: '极致速度', title: '极速引擎（TensorRT）', desc: '首次启用会在后台自动编译约 1–2 分钟（期间可正常看图），之后秒开。' },
+  { mode: 'trt',  badge: '极致速度', title: '极速引擎（TensorRT）', desc: '后台自动编译约 1–2 分钟，期间由 CPU 照常看图与识别，编完自动无缝提速。' },
 ];
 
 function renderEngineCards(container, e, busy, onSelect) {

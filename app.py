@@ -153,7 +153,7 @@ def _get_analyzer_locked():
         try:
             with engine_step('初始化识别引擎'):
                 import accelerator
-                accelerator.BACKEND=engine['mode']
+                accelerator.BACKEND='cpu' if _fast_trt_enabled() else engine['mode']
                 from vision import Analyzer
                 model=Analyzer(warm_pose=False)
             model.enrich=app.config.get('STUDIO_METRICS',False)
@@ -167,9 +167,9 @@ def _get_analyzer_locked():
 def _load_models_locked(model,names):
     """Materialize cached models while model_lock is held.
 
-    The engine status tracks the model being initialized so a slow TensorRT
-    session or SlimSAM load is visible as prewarming rather than a stalled
-    first photo.
+    When TensorRT is selected, load lightweight CPU sessions first (~0.5s, 0 VRAM)
+    so the user can browse and detect immediately while TensorRT compiles in the
+    background with full free VRAM.
     """
     try:
         for name in names:
@@ -182,16 +182,17 @@ def _load_models_locked(model,names):
                 backend = engine['mode']
                 before = {}
                 if backend == 'trt':
-                    with engine_step('检查 TensorRT 缓存'):
+                    with engine_step('检查极速引擎缓存'):
                         before = accelerator.engine_snapshot(MODEL_PATH)
-                    if before:
+                    if _fast_trt_enabled():
+                        backend = 'cpu'
+                        engine['cache_status'] = '正在后台准备极速引擎，当前已由 CPU 先行接管识别'
+                        label = '正在启用 CPU 先行识别'
+                    elif before:
                         label = '加载极速引擎缓存'
-                    elif _fast_trt_enabled():
-                        backend = 'cuda'
-                        engine['cache_status'] = '首次使用正在后台编译极速引擎，期间已先启用显卡加速'
                     else:
                         label = '正在编译极速引擎'
-                if backend != 'trt':
+                if backend != 'trt' and engine['mode'] != 'trt':
                     label = '正在启用显卡加速' if backend == 'cuda' else '正在准备标准模式'
                 model.yolo_backend = backend
             with engine_step(label):
@@ -224,7 +225,7 @@ def ensure_models(names):
         model=_get_analyzer_locked()
         _load_models_locked(model,names)
         engine.update(status='就绪')
-    if 'foot_yolo' in names and _fast_trt_enabled() and model.yolo_backend=='cuda':
+    if 'foot_yolo' in names and _fast_trt_enabled() and model.yolo_backend in ('cpu','cuda'):
         _start_trt_upgrade(model)
     return model
 
@@ -243,27 +244,28 @@ def _fast_trt_enabled():
 
 
 def _start_trt_upgrade(model):
-    """Load TensorRT YOLO in the background while CUDA keeps serving photos."""
+    """Compile/load TensorRT YOLO in the background while CPU keeps serving photos."""
     global upgrading,upgrade_ms,upgrade_error,_upgrade_thread,_upgrade_generation
     with _upgrade_guard:
-        if upgrading or analyzer is not model or model.yolo_backend!='cuda':
+        if upgrading or analyzer is not model or model.yolo_backend not in ('cpu','cuda'):
             return False
         # One attempt per resident model, including insufficient VRAM.
+        serve_backend = model.yolo_backend
         model.yolo_backend = None
         upgrading=True
-        engine['upgrade_phase']='检查可用显存'
+        engine['upgrade_phase']='正在后台准备极速引擎（当前已用 CPU 流畅识别）'
         upgrade_ms=None
         upgrade_error=None
         _upgrade_generation+=1
         generation=_upgrade_generation
-        thread=threading.Thread(target=_upgrade_to_trt,args=(model,generation),
+        thread=threading.Thread(target=_upgrade_to_trt,args=(model,generation,serve_backend),
                                 daemon=True,name='trt-upgrade')
         _upgrade_thread=thread
         thread.start()
     return True
 
 
-def _upgrade_to_trt(model,generation):
+def _upgrade_to_trt(model,generation,serve_backend='cpu'):
     global upgrading,upgrade_ms,upgrade_error
     started=time.monotonic()
     candidate=None
@@ -271,31 +273,32 @@ def _upgrade_to_trt(model,generation):
         import accelerator
         from yolo_foot import FootYOLO
         from yolo_foot import MODEL_PATH
-        # Only the cache-miss path needs simultaneous CUDA and TRT sessions.
-        with engine_step('检查可用显存', background=True):
+        with engine_step('检查可用显存（CPU 正常运行中）', background=True):
             free=accelerator.free_vram()
-        minimum=int(os.getenv('FEET_TRT_MIN_FREE_MIB','2200'))
+        default_min = '1200' if serve_backend == 'cpu' else '2200'
+        minimum=int(os.getenv('FEET_TRT_MIN_FREE_MIB',default_min))
         if free is None or free < minimum*1024**2:
             available='未知' if free is None else f'{round(free/1024**2)} MiB'
-            raise RuntimeError(f'可用显存不足（{available}，至少需要 {minimum} MiB），保留当前后端')
+            raise RuntimeError(f'可用显存不足（{available}，至少需要 {minimum} MiB），已保持当前流畅模式')
         before=accelerator.engine_snapshot(MODEL_PATH)
-        phase='正在加载极速引擎缓存' if before else '正在编译极速引擎（首次约 1–2 分钟）'
+        phase='正在后台加载极速引擎缓存（CPU 正常运行中）' if before else '正在后台编译极速引擎（约 1–2 分钟，当前可正常用 CPU 识别）'
         with engine_step(phase, background=True):
             candidate=FootYOLO(backend='trt',register=False)
         if candidate.net.provider!='TensorRT':
-            raise RuntimeError('当前环境暂不支持极速引擎，已自动保持显卡加速')
-        with engine_step('正在完成极速引擎预热', background=True):
+            raise RuntimeError('当前环境暂不支持极速引擎，已保持流畅模式')
+        with engine_step('正在完成极速引擎预热（CPU 正常运行中）', background=True):
             candidate.warmup()
         if candidate.net.provider!='TensorRT':
-            raise RuntimeError('极速引擎预热未完成，已自动保持显卡加速')
+            raise RuntimeError('极速引擎预热未完成，已保持流畅模式')
         record_cache(before,candidate)
-        with engine_step('正在切换至极速引擎', background=True), model._yolo_lock:
+        with engine_step('正在无感切换至极速引擎', background=True), model._yolo_lock:
             if (generation!=_upgrade_generation or engine['mode']!='trt'
                     or analyzer is not model or not upgrading):
-                raise RuntimeError('模型状态已变化，放弃切换')
+                raise RuntimeError('模式已切换，取消本次更新')
             candidate.net.register=True
             old=model.foot_yolo
             model.__dict__['foot_yolo']=candidate
+            accelerator.BACKEND='trt'
             accelerator.providers[candidate.net.name]=candidate.net.provider
         del old
         print(f'[trt] YOLO 后台加载完成 · {round((time.monotonic()-started)*1000)} ms',flush=True)
