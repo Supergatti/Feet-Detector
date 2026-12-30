@@ -11,9 +11,9 @@
       if (saved && saved.theme === 'night') document.documentElement.dataset.theme = 'night';
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="/vellum/style.css?v=51">
-  <script defer src="/shared/live.js?v=54"></script>
-  <script defer src="/vellum/app.js?v=54"></script>
+  <link rel="stylesheet" href="/vellum/style.css?v=58">
+  <script defer src="/shared/live.js?v=58"></script>
+  <script defer src="/vellum/app.js?v=58"></script>
 </head>
 <body>
   <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -261,7 +261,9 @@
     <div class="viewer-dock" id="viewerDock">
       <button data-mode="none" class="active">原图</button>
       <button data-mode="box">检测框</button>
-      <button data-mode="mask">蒙版</button>
+      <button data-mode="mask">极光蒙版</button>
+      <button data-mode="both">框+蒙版</button>
+      <button data-mode="spot">聚光抠图</button>
       <span class="dock-rule"></span>
       <button id="zoomOut" title="缩小"><svg class="icon"><use href="#i-zoom-out"></use></svg></button>
       <button id="zoomReadout" title="100% / 适应窗口" class="readout">100%</button>
@@ -279,7 +281,7 @@
         <div><kbd>←</kbd><kbd>→</kbd><span>跨页翻阅</span></div>
         <div><kbd>Space</kbd><span>珍藏 / 取消</span></div>
         <div><kbd>0</kbd>–<kbd>5</kbd><span>星级（0 清除）</span></div>
-        <div><kbd>B</kbd> / <kbd>M</kbd><span>检测框 / 蒙版</span></div>
+        <div><kbd>B</kbd> / <kbd>M</kbd><span>检测框 / 轮换极光蒙版·框+蒙版·聚光抠图</span></div>
         <div><kbd>F</kbd> / <kbd>Esc</kbd><span>全屏 / 退出</span></div>
         <div><kbd>/</kbd><span>聚焦检索</span></div>
       </div>

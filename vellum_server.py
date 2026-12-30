@@ -60,7 +60,7 @@ def main() -> None:
 
     from waitress import create_server
 
-    server = create_server(core.app, host="127.0.0.1", port=VELLUM_PORT, threads=8)
+    server = create_server(core.app, host="127.0.0.1", port=VELLUM_PORT, threads=24)
     core.start()
     # Preload the fast detector only by default.
     if os.getenv("FEET_PRELOAD", "1") != "0":

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Feet Detector · 本地图库</title><link rel="stylesheet" href="/ui/style.css?v=51"><script defer src="/shared/live.js?v=54"></script><script defer src="/ui/main.js?v=54"></script><script defer src="/ui/dashboard.js?v=54"></script></head>
+<title>Feet Detector · 本地图库</title><link rel="stylesheet" href="/ui/style.css?v=58"><script defer src="/shared/live.js?v=58"></script><script defer src="/ui/main.js?v=58"></script><script defer src="/ui/dashboard.js?v=58"></script></head>
 <body>
 <header>
 <div class="brand"><i data-icon="mark"></i>Feet Detector <small>v0.4</small></div>
@@ -57,10 +57,10 @@
 <div id="stage"><div id="canvas"><img id="full" draggable="false"><div id="overlays"></div></div></div>
 <div class="vtop"><strong id="title"></strong><span id="pos"></span><button id="vheart"></button><button id="close" title="关闭"><i data-icon="x"></i></button></div>
 <button id="prev" class="arrow" title="上一张">‹</button><button id="next" class="arrow" title="下一张">›</button>
-<div id="tools"><button data-mode="none">原图</button><button data-mode="box">检测框</button><button data-mode="mask">分割</button><em></em><button id="minus">−</button><button id="zoom"></button><button id="plus">＋</button><button id="fit">适应窗口</button><button id="screen" title="全屏"><i data-icon="screen"></i></button></div>
+<div id="tools"><button data-mode="none">原图</button><button data-mode="box">检测框</button><button data-mode="mask">极光分割</button><button data-mode="both">框+分割</button><button data-mode="spot">聚光抠图</button><em></em><button id="minus">−</button><button id="zoom"></button><button id="plus">＋</button><button id="fit">适应窗口</button><button id="screen" title="全屏"><i data-icon="screen"></i></button></div>
 </div>
 <dialog id="guide"><form method="dialog"><button>关闭</button></form><h2>浏览与分析</h2>
-<p>双击图片查看原图，滚轮缩放，拖动平移。双击或点缩放百分比切换适应窗口与 100%。方向键翻页，空格收藏，数字 0–5 评分，F 全屏，Esc 返回。</p>
+<p>双击图片查看原图，滚轮缩放，拖动平移。双击或点缩放百分比切换适应窗口与 100%。方向键翻页，空格收藏，数字 0–5 评分，B 切换检测框，M 轮换极光分割/框+分割/聚光抠图，F 全屏，Esc 返回。</p>
 <p>打开或翻到新页后，自动粗检当前页未处理的图片，逐张更新结果。全库精检会处理启动时已入库且未精检的图片，包括隐藏图片。切换目录会停止旧任务。</p>
 <p>仅扫描 JPG、JPEG、PNG。识别、评分和缓存保存在本机，隐藏不会删除原图。</p>
 <p>“未检出”仍可能漏检。“待确认”表示线索较弱。穿着、可见部位与视角均为模型推测，鞋袜遮挡时尤其容易出错。方向角从脚跟指向趾端，以画面向右为 0°，顺时针增加。</p>

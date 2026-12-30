@@ -1,3 +1,4 @@
+import choose_folder
 import networking
 from gallery_jobs import QUICK_VERSION
 import gc
@@ -443,41 +444,133 @@ def failure(name,e,job=None):
     if len(errors)<100: errors.append(f'{name} · {e}')
 
 
-def import_files():
-    with db() as c:
-        old={r['path']:r for r in c.execute('SELECT id,path,stamp,token,active FROM images')}
-    # One directory listing replaces thousands of individual thumbnail probes.
-    cached=None
-    if len(old)>256:
-        with os.scandir(CACHE) as entries:
-            cached={e.name[:-4] for e in entries if e.name.endswith('.jpg') and e.is_file()}
-    valid=set()
-    for path in files():
-        if import_stop.is_set(): return
+_INDEX_LOCKS = [threading.Lock() for _ in range(32)]
+
+
+def fast_token(path_str, stamp_key):
+    raw = f'{os.path.normcase(path_str)}\0{stamp_key}'.encode('utf-8', 'surrogatepass')
+    return hashlib.blake2b(raw, digest_size=16).hexdigest()
+
+
+def scan_entries(base=None):
+    target = ROOT if base is None else base
+    if not target.is_dir():
+        raise ValueError(f'无法读取 {target}，请检查磁盘连接')
+    cache_norm = os.path.normcase(str(CACHE))
+    stack = [str(target)]
+    while stack:
+        if import_stop.is_set():
+            return
+        current_dir = stack.pop()
+        subdirs = []
+        file_entries = []
         try:
-            row=old.get(str(path))
-            if (not row or row['stamp']!=stamp(path)
-                    or (row['token'] not in cached if cached is not None else not (CACHE/(row['token']+'.jpg')).exists())):
-                index(path)
-                with db() as c:
-                    row=c.execute('SELECT id,active FROM images WHERE path=?',(str(path),)).fetchone()
-                publish(row['id'])
-            if not row['active']:
-                with db() as c:
-                    c.execute('UPDATE images SET active=1 WHERE id=?',(row['id'],))
-                publish(row['id'])
-            valid.add(row['id'])
-            with stream:
-                ready.append(row['id'])
-                if state.get('running') and state.get('scope') in ('global','force'):
-                    stream.notify_all()
-        except Exception as e:
-            failure(path.name,e,importing)
-        importing.update(done=len(valid))
-    inactive=[(r['id'],) for r in old.values() if r['active'] and r['id'] not in valid]
-    if inactive:
+            with os.scandir(current_dir) as it:
+                for entry in it:
+                    if entry.is_symlink() or getattr(entry, 'is_junction', lambda: Path(entry.path).is_junction())():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if os.path.normcase(entry.path) != cache_norm:
+                            subdirs.append(entry.path)
+                    elif entry.name.lower().endswith(('.png', '.jpg', '.jpeg')):
+                        st = entry.stat(follow_symlinks=False)
+                        file_entries.append((entry.name, entry.path, f'{st.st_size}_{st.st_mtime_ns}', st.st_size))
+        except OSError as e:
+            raise_error(e)
+        file_entries.sort(key=lambda x: x[0])
+        for _, full_path, st_key, size in file_entries:
+            yield full_path, st_key, size
+        subdirs.sort(reverse=True)
+        stack.extend(subdirs)
+
+
+def ensure_indexed(image_id, publish_change=False):
+    """Lazily decode thumbnail, dimensions, and EXIF on demand when an image is viewed or analyzed."""
+    guard = _INDEX_LOCKS[int(image_id) % len(_INDEX_LOCKS)]
+    with guard:
         with db() as c:
-            c.executemany('UPDATE images SET active=0 WHERE id=?',inactive)
+            row = c.execute('SELECT * FROM images WHERE id=? AND active=1', (image_id,)).fetchone()
+        if not row:
+            return None
+        path = Path(row['path'])
+        if not path.is_file() or path.is_symlink():
+            return None
+        key = stamp(path)
+        stamp_changed = (row['stamp'] != key)
+        tok = fast_token(str(path), key) if (stamp_changed or not row['token']) else row['token']
+        thumb_file = CACHE / (tok + '.jpg')
+        if not stamp_changed and row['w'] and row['h'] and thumb_file.is_file():
+            return row
+        im, meta, (w, h) = read_image(path, thumbnail=True)
+        if not thumb_file.is_file() or stamp_changed:
+            save_thumb(im, tok)
+        size = path.stat().st_size
+        with db() as c:
+            if stamp_changed:
+                c.execute('''UPDATE images SET stamp=?, token=?, digest='', w=?, h=?, bytes=?, exif=?,
+                    analysis=NULL, version=NULL WHERE id=?''',
+                    (key, tok, w, h, size, json.dumps(meta), image_id))
+            else:
+                c.execute('''UPDATE images SET token=?, w=?, h=?, bytes=?, exif=? WHERE id=?''',
+                    (tok, w, h, size, json.dumps(meta), image_id))
+            updated = c.execute('SELECT * FROM images WHERE id=?', (image_id,)).fetchone()
+    if publish_change:
+        publish(image_id)
+    return updated
+
+
+def import_files():
+    """Register all filenames in one fast batch transaction; defer thumbnail decoding until viewed."""
+    with db() as c:
+        old = {r['path']: r for r in c.execute('SELECT id,path,stamp,token,active FROM images')}
+    inserts = []
+    changed_rows = []
+    activate_ids = []
+    seen_paths = set()
+    for full_path, st_key, size in scan_entries():
+        if import_stop.is_set():
+            return
+        seen_paths.add(full_path)
+        row = old.get(full_path)
+        if row is None:
+            inserts.append((full_path, st_key, fast_token(full_path, st_key), '', 0, 0, size, '{}'))
+        elif row['stamp'] != st_key:
+            changed_rows.append((st_key, fast_token(full_path, st_key), size, row['id']))
+        elif not row['active']:
+            activate_ids.append((row['id'],))
+    inactive = [(r['id'],) for p, r in old.items() if r['active'] and p not in seen_paths]
+    if import_stop.is_set():
+        return
+    with db() as c:
+        if inserts:
+            c.executemany(
+                '''INSERT INTO images(path,stamp,token,digest,w,h,bytes,exif,active)
+                   VALUES (?,?,?,?,?,?,?,?,1)
+                   ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp, token=excluded.token,
+                   digest='', w=0, h=0, bytes=excluded.bytes, exif='{}', active=1,
+                   analysis=NULL, version=NULL''',
+                inserts,
+            )
+        if changed_rows:
+            c.executemany(
+                '''UPDATE images SET stamp=?, token=?, digest='', w=0, h=0, bytes=?, exif='{}',
+                   active=1, analysis=NULL, version=NULL WHERE id=?''',
+                changed_rows,
+            )
+        if activate_ids:
+            c.executemany('UPDATE images SET active=1 WHERE id=?', activate_ids)
+        if inactive:
+            c.executemany('UPDATE images SET active=0 WHERE id=?', inactive)
+        if state.get('running') and state.get('scope') in ('global', 'force'):
+            active_rows = c.execute('SELECT id,path FROM images WHERE active=1 ORDER BY path').fetchall()
+        else:
+            active_rows = ()
+    importing.update(done=len(seen_paths))
+    if active_rows:
+        with stream:
+            ready.extend(r['id'] for r in active_rows if Path(r['path']).is_relative_to(ROOT))
+            stream.notify_all()
+    if inserts or changed_rows or activate_ids or inactive:
         publish()
 
 
@@ -530,10 +623,9 @@ def detect(scope,ids):
             try:
                 if not path.resolve().is_relative_to(ROOT) or path.is_symlink():
                     raise ValueError('文件路径已变化')
-                if stamp(path)!=row['stamp']:
-                    index(path)
-                    publish(row_id)
-                    row=reader.execute('SELECT * FROM images WHERE id=?',(row_id,)).fetchone()
+                if not row['w'] or not row['h'] or stamp(path)!=row['stamp']:
+                    row = ensure_indexed(row_id, publish_change=True)
+                    if not row: continue
                 token=row['token']
                 if scope=='global' and row['analysis'] and row['version']==VERSION:
                     if not json.loads(row['analysis'])['pixels'] or (CACHE/(token+'.png')).exists():
@@ -610,11 +702,8 @@ def start(scope='scan',ids=()):
         return True
 
 
-def choose_directory():
-    # Tk runs on its own main thread, outside the web server's worker threads.
-    result = subprocess.run([sys.executable, str(BASE/'choose_folder.py'), str(ROOT)],
-                            stdout=subprocess.PIPE, check=True)
-    return result.stdout.decode('utf-8')
+def choose_directory(title='选择图库目录'):
+    return choose_folder.select(ROOT, title=title)
 
 def change_library(path):
     global ROOT
@@ -636,14 +725,18 @@ def change_library(path):
         ROOT = target
         if str(ROOT) not in approved: approved.append(str(ROOT))
         state.update(live_owner=None,timings={},running=False,paused=False,done=0,total=0,errors=[],phase='就绪',seconds=0)
+        import_stop.clear()
+        ready.clear()
+        importing.update(running=True,phase='导入中',done=0,errors=[])
+        run_import()
         publish()
-        start()
 
 @app.post('/api/choose-folder')
-def choose_folder():
+def choose_folder_route():
     if not networking.local(): abort(403)
     if not picker.acquire(blocking=False):
-        return jsonify(error='已有目录选择窗口打开'),409
+        choose_folder.focus_active_picker()
+        return jsonify(error='目录选择窗口已打开，已切到屏幕最前'),409
     try:
         path = choose_directory()
         if not path:
@@ -651,7 +744,7 @@ def choose_folder():
         change_library(path)
         return jsonify(root=str(ROOT))
     except subprocess.CalledProcessError:
-        return jsonify(error='无法打开系统目录选择窗口，请检查 Python Tk 环境'),500
+        return jsonify(error='无法打开系统目录选择窗口'),500
     except (OSError,ValueError) as e:
         return jsonify(error=f'无法选择该目录 · {e}'),400
     finally:
@@ -891,8 +984,15 @@ def media(id,kind):
     if not p.resolve().is_relative_to(ROOT) or p.suffix.lower() not in ('.jpg','.jpeg','.png'): abort(404)
     if kind=='original': return send_file(p)
     if kind not in ('thumb','mask'): abort(404)
-    suffix = '.studio.png' if request.args.get('m','').startswith('studio-') else '.png'
-    file = CACHE/(row['token']+('.jpg' if kind=='thumb' else suffix))
+    if kind=='thumb':
+        file = CACHE/(row['token']+'.jpg')
+        if not row['w'] or not row['h'] or not file.is_file():
+            row = ensure_indexed(id, publish_change=False)
+            if not row: abort(404)
+            file = CACHE/(row['token']+'.jpg')
+    else:
+        suffix = '.studio.png' if request.args.get('m','').startswith('studio-') else '.png'
+        file = CACHE/(row['token']+suffix)
     if not file.is_file() or file.resolve().parent!=CACHE: abort(404)
     return send_file(file,max_age=86400 if kind=='thumb' else 0)
 
@@ -906,7 +1006,7 @@ if __name__=='__main__':
     sys.path.insert(0,str(BASE/'local_lib'))
     from waitress import create_server
     port=int(os.getenv('FEET_PORT','5876'))
-    server=create_server(app,host='127.0.0.1',port=port,threads=6)
+    server=create_server(app,host='127.0.0.1',port=port,threads=24)
     start()
     # Only load the fast detector by default.
     # Live detection waits for warming to finish; FEET_PRELOAD=0 keeps the

@@ -32,9 +32,12 @@ def quick_job(core, page):
                 if path.is_symlink() or not path.resolve().is_relative_to(core.ROOT):
                     raise ValueError('图片已移出当前图库')
                 if core.stamp(path)!=row['stamp']:
-                    core.index(path)
-                    core.publish(image_id)
+                    core.ensure_indexed(image_id, publish_change=True)
                     continue
+                if not row['w'] or not row['h']:
+                    row = core.ensure_indexed(image_id, publish_change=False)
+                    if not row:
+                        continue
                 boxes = detect_boxes(core,analyzer,row)
                 core.check()
                 result = dict(quick=True,segmented=False,feet=boxes,percent=None,pixels=None,
@@ -168,7 +171,7 @@ def run_fine(core,pipeline,targets):
             core.check()
             core.state.update(total=index,phase='精细识别与分割')
             with core.db() as db:
-                row=db.execute("""SELECT path,stamp FROM images
+                row=db.execute("""SELECT path,stamp,w,h FROM images
                     WHERE id=? AND token=? AND active=1""",(image_id,token)).fetchone()
             if not row:
                 continue
@@ -177,6 +180,9 @@ def run_fine(core,pipeline,targets):
             try:
                 if path.is_symlink() or not path.resolve().is_relative_to(core.ROOT) or core.stamp(path)!=row['stamp']:
                     raise ValueError('原图已变化，请刷新图库')
+                if not row['w'] or not row['h']:
+                    if not core.ensure_indexed(image_id, publish_change=False):
+                        continue
                 began=time.monotonic()
                 result=model.analyze_path(path,tmp,core.read_image,fine=True)
                 core.check()

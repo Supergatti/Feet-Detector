@@ -510,10 +510,8 @@ def _run(stage: str, ids) -> None:
             try:
                 if not path.resolve().is_relative_to(core.ROOT) or path.is_symlink():
                     raise ValueError('文件路径已变化')
-                if core.stamp(path) != row['stamp']:
-                    core.index(path)
-                    core.publish(row_id)
-                    row = _row_by_id(row_id)
+                if not row['w'] or not row['h'] or core.stamp(path) != row['stamp']:
+                    row = core.ensure_indexed(row_id, publish_change=True)
                     if not row:
                         continue
                 token = row['token']

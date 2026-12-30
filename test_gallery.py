@@ -89,6 +89,38 @@ class GalleryTest(unittest.TestCase):
                         self.assertEqual(conn.execute("SELECT value FROM settings WHERE key='library'").fetchone()[0],str(target))
                 self.assertEqual((items[0]['fav'],items[0]['rating'],items[0]['status']),(1,5,'ok'))
 
+    def test_instant_catalog_and_lazy_thumb(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            library = root/'multi_lib'
+            (library/'set_b').mkdir(parents=True)
+            (library/'set_a').mkdir(parents=True)
+            Image.new('RGB',(120,80),'blue').save(library/'set_b'/'001.jpg',format='JPEG')
+            Image.new('RGB',(90,150),'orange').save(library/'set_a'/'002.png',format='PNG')
+            with app.db() as source:
+                schemas = source.execute("SELECT sql FROM sqlite_master WHERE name IN ('images','settings')").fetchall()
+            with patch.multiple(app,ROOT=library,DB=root/'lazy.db',CACHE=root/'cache',
+                                state=app.state.copy(),importing=app.importing.copy(),worker=None,import_worker=None), patch.object(app,'choose_directory',return_value=str(library)):
+                app.CACHE.mkdir()
+                with app.db() as conn:
+                    for schema in schemas: conn.execute(schema[0])
+                client = app.app.test_client()
+                resp = client.post('/api/choose-folder',json={})
+                self.assertEqual(resp.status_code,200)
+                self.assertFalse(app.importing['running'])
+                items = client.get('/api/list').json['items']
+                self.assertEqual(len(items),2)
+                # No thumbnails decoded during instant filename catalog
+                self.assertEqual(list(app.CACHE.glob('*.jpg')),[])
+                self.assertEqual([(i['w'],i['h']) for i in items],[(0,0),(0,0)])
+                # Requesting /asset/<id>/thumb lazily decodes thumbnail and updates dimensions
+                first_id = items[0]['id']
+                with client.get(f'/asset/{first_id}/thumb') as thumb_resp:
+                    self.assertEqual(thumb_resp.status_code,200)
+                self.assertEqual(len(list(app.CACHE.glob('*.jpg'))),1)
+                refreshed = [i for i in client.get('/api/list').json['items'] if i['id']==first_id][0]
+                self.assertEqual((refreshed['w'],refreshed['h']),(90,150))
+
     def test_current_library(self):
         client = app.app.test_client()
         result = client.get('/api/list').json['items']

@@ -218,7 +218,8 @@ function apply(top = false) {
   const sortKey = $('sortSelect').value;
   state.shown = galleryIndex.sort(state.items,accepts,(a, b) => {
     if (sortKey === 'name' || sortKey === 'desc') {
-      const c = ORDER.compare(a.name || '', b.name || '');
+      const fc = a.folder === b.folder ? 0 : ORDER.compare(a.folder || '', b.folder || '');
+      const c = fc || ORDER.compare(a.name || '', b.name || '');
       return c ? (sortKey === 'desc' ? -c : c) : (a.id - b.id);
     }
     if (sortKey === 'random') return (randomMap.get(a.id) ?? 0) - (randomMap.get(b.id) ?? 0);
@@ -249,7 +250,9 @@ function displayPage(top=false,changes=null){
   if (document.activeElement !== $('pageInput')) $('pageInput').value = state.page;
 
   const prevId = state.current ? state.current.id : null;
-  state.current = state.pageItems.find((i) => i.id === prevId) || state.pageItems[0] || null;
+  const keptInPage = state.pageItems.find((i) => i.id === prevId);
+  const keptInViewer = !$('viewer').hidden && prevId !== null ? state.shown.find((i) => i.id === prevId) : null;
+  state.current = keptInPage || keptInViewer || state.pageItems[0] || null;
   const empty = !state.shown.length;
   $('emptyState').hidden = !empty;
   if (empty) {
@@ -264,10 +267,11 @@ function displayPage(top=false,changes=null){
     paint();renderedPageKey=pageKey;
   }else if (top || pageKey !== renderedPageKey) { renderedPageKey = pageKey; layout(); }
   const detailKey = JSON.stringify(state.current);
-  if (detailKey !== renderedDetailKey) details();
+  const detailChanged = detailKey !== renderedDetailKey;
+  if (detailChanged) details();
   if (!state.current && !$('viewer').hidden) closeViewer();
   if (!$('viewer').hidden && state.current && state.current.id !== prevId) openViewer(viewerMode);
-  else if (!$('viewer').hidden && previousMask!==state.current?.mask_version) setMode(viewerMode);
+  else if (!$('viewer').hidden && (previousMask!==state.current?.mask_version || detailChanged)) setMode(viewerMode);
   updateChrome();
   scheduleLive();
 }
@@ -296,7 +300,7 @@ function layout() {
     let c;
     if (state.layout === 'salon') c = colY.indexOf(Math.min(...colY));
     else c = n % cols;
-    const raw = (item.h || 1) / (item.w || 1);
+    const raw = (item.w && item.h) ? (item.h / item.w) : 1.28;
     const ratio = state.layout === 'salon' ? Math.max(0.55, Math.min(2.1, raw)) : 1.28;
     const imgH = Math.max(120, Math.round(cw * ratio));
     const h = imgH + capH;
@@ -349,6 +353,16 @@ function paint(force = false) {
     el.addEventListener('dblclick', () => { selectItem(item); openViewer(); });
     el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); selectItem(item); openViewer(); } });
     el.querySelector('.plate-fav').addEventListener('click', (ev) => { ev.stopPropagation(); updateItem(item, { fav: item.fav ? 0 : 1 }); });
+    if (!item.w || !item.h) {
+      el.querySelector('img').addEventListener('load', function onThumbLoad() {
+        if ((!item.w || !item.h) && this.naturalWidth && this.naturalHeight) {
+          item.w = this.naturalWidth;
+          item.h = this.naturalHeight;
+          if (state.layout === 'salon' && !lazyLayoutFrame) lazyLayoutFrame = requestAnimationFrame(() => { lazyLayoutFrame = 0; layout(); });
+          if (state.current === item) details();
+        }
+      }, { once: true });
+    }
     canvas.append(el);
   });
   existing.forEach((el) => el.remove());
@@ -372,18 +386,10 @@ function revealCurrent() {
 }
 
 /* ── Dossier / inspector ──────────────────────────────────── */
+let previewMode = 'box';
+let lazyLayoutFrame = 0;
 function overlay(item, mode) {
-  if (mode === 'mask') {
-    if (!item.pixels) return '';
-    const url = asset(item, 'mask');
-    return `<div class="overlay-mask" style="mask-image:url('${url}');-webkit-mask-image:url('${url}')"></div>`;
-  }
-  if (mode !== 'box') return '';
-  return (item.feet || []).map((f, idx) => {
-    const b = f.box;
-    if (!Array.isArray(b) || b.length !== 4) return '';
-    return `<div class="overlay-box ${f.uncertain ? 'partial' : ''}" style="left:${b[0] / item.w * 100}%;top:${b[1] / item.h * 100}%;width:${(b[2] - b[0]) / item.w * 100}%;height:${(b[3] - b[1]) / item.h * 100}%"><b>${idx + 1}</b></div>`;
-  }).join('');
+  return renderOverlay(item, mode, item?.pixels ? asset(item, 'mask') : '');
 }
 function row(label, value) { return `<div class="data-row"><span>${esc(label)}</span><b>${esc(value ?? '—')}</b></div>`; }
 function footStat(label, value, full = false) { return `<div class="foot-stat ${full ? 'full' : ''}"><span>${esc(label)}</span><b>${esc(value ?? '—')}</b></div>`; }
@@ -468,7 +474,8 @@ function details() {
     ? `<section class="dossier-section"><h3 class="section-title">批注 · VLM <small>旧档</small></h3>${vlmRows.join('')}${item.comment ? `<p class="quote">${esc(item.comment)}</p>` : ''}</section>` : '';
 
   const exifRows = Object.entries(item.exif || {}).map(([k, v]) => row(k, v)).join('');
-  const infoBlock = `<section class="dossier-section"><h3 class="section-title">著录 · 信息</h3>${row('分辨率', `${item.w} × ${item.h}`)}${row('大小', (item.bytes / 1048576).toFixed(2) + ' MB')}${row('分册', item.folder === '.' ? '根目录' : item.folder)}${exifRows}<div class="actions"><button class="mini-btn accent" type="button" data-action="open">查看原图</button><button class="mini-btn" type="button" data-action="copy">复制路径</button><button class="mini-btn" type="button" data-action="hide">${item.hidden ? '恢复显示' : '隐藏'}</button></div></section>`;
+  const dimText = (item.w && item.h) ? `${item.w} × ${item.h}` : '按需读取中';
+  const infoBlock = `<section class="dossier-section"><h3 class="section-title">著录 · 信息</h3>${row('分辨率', dimText)}${row('大小', (item.bytes / 1048576).toFixed(2) + ' MB')}${row('分册', item.folder === '.' ? '根目录' : item.folder)}${exifRows}<div class="actions"><button class="mini-btn accent" type="button" data-action="open">查看原图</button><button class="mini-btn" type="button" data-action="copy">复制路径</button><button class="mini-btn" type="button" data-action="hide">${item.hidden ? '恢复显示' : '隐藏'}</button></div></section>`;
 
   const stageActions = [];
   if (stage === 'detected' && item.needs_eval) {
@@ -484,11 +491,12 @@ function details() {
   pills.push(`<span class="pill ${stageCls}">${esc(label)}${item.manual ? ' · 已微调' : ''}</span>`);
   pills.push(`<span class="folder-tail">${esc(item.folder === '.' ? '根目录' : item.folder)}</span>`);
 
+  const pMode = effectiveOverlayMode(item, previewMode, true);
   pane.innerHTML = `<div class="dossier">
     <div class="dossier-top"><div><span class="eyebrow">PLATE ${plateNo} · 档案</span><h2>${esc(item.name)}</h2></div><button class="seal-btn ${item.fav ? 'liked' : ''}" type="button" id="inspFav" title="珍藏 / 取消珍藏" aria-label="珍藏">${icon('heart')}</button></div>
     <div class="pills">${pills.join('')}</div>
     <div class="rating-row" id="inspStars">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-star="${n}" class="${(item.rating || 0) >= n ? 'on' : ''}" title="${n} 星" aria-label="${n} 星">★</button>`).join('')}<span>${item.rating ? item.rating + ' 星' : '未评分'}</span></div>
-    <div class="preview-mat"><div class="preview" id="inspPreview" title="点击进入暗房检视"><img src="${asset(item, 'thumb')}" alt="${esc(item.name)}" draggable="false">${feet.length ? overlay(item, 'box') : ''}</div></div>
+    <div class="preview-mat"><div class="preview" id="inspPreview" title="点击进入暗房检视"><img src="${asset(item, 'thumb')}" alt="${esc(item.name)}" draggable="false"><div class="preview-overlay-host">${overlay(item, pMode)}</div>${previewModeBar(item, pMode)}</div></div>
     ${stageActionsBlock}
     ${feetBlock}
     ${scoreBlock}
@@ -703,6 +711,8 @@ async function chooseFolder() {
   const old = serverRoot;
   btn.disabled = true;
   $('folderPath').textContent = '正在换册…';
+  clearTimeout(pollTimer);
+  if (typeof disconnectStream === 'function') disconnectStream();
   try {
     const res = await send('/api/choose-folder', {});
     if (res.cancelled) $('folderPath').textContent = old;
@@ -773,6 +783,7 @@ async function exportCopies() {
   if (state.shown.length > 5000) { toast('单次最多复制 5000 件，请先筛选'); return; }
   exportBusy = true;
   $('copyExportBtn').disabled = true;
+  if (typeof disconnectStream === 'function') disconnectStream();
   try {
     const res = await send('/api/export-copy', { ids: state.shown.map((i) => i.id) });
     if (res.cancelled) toast('已取消复制');
@@ -821,10 +832,8 @@ function requestMode(mode) {
 function setMode(mode) {
   const item = state.current;
   if (!item) return;
-  if (mode === 'mask' && !item.pixels) mode = 'none';
-  if (mode === 'box' && !(item.feet || []).length) mode = 'none';
-  viewerMode = mode;
-  $('viewerOverlay').innerHTML = overlay(item, mode);
+  viewerMode = effectiveOverlayMode(item, mode);
+  $('viewerOverlay').innerHTML = overlay(item, viewerMode);
   for (const b of $('viewerDock').querySelectorAll('[data-mode]')) {
     b.classList.toggle('active', b.dataset.mode === viewerMode);
     b.disabled = false;
@@ -833,12 +842,16 @@ function setMode(mode) {
 function fitScale() {
   const item = state.current;
   if (!item) return 1;
-  return Math.min(window.innerWidth / Math.max(1, item.w), Math.max(100, window.innerHeight - 150) / Math.max(1, item.h));
+  const iw = item.w || $('viewerImg').naturalWidth || 1200;
+  const ih = item.h || $('viewerImg').naturalHeight || 900;
+  return Math.min(window.innerWidth / Math.max(1, iw), Math.max(100, window.innerHeight - 150) / Math.max(1, ih));
 }
 function drawTransform() {
   const item = state.current;
   if (!item) return;
-  const w = scale * item.w, h = scale * item.h;
+  const iw = item.w || $('viewerImg').naturalWidth || 1200;
+  const ih = item.h || $('viewerImg').naturalHeight || 900;
+  const w = scale * iw, h = scale * ih;
   dx = Math.max(32 - w, Math.min(dx, window.innerWidth - 32));
   dy = Math.max(32 - h, Math.min(dy, window.innerHeight - 32));
   const canvas = $('viewerCanvas');
@@ -851,9 +864,11 @@ function drawTransform() {
 function fit() {
   const item = state.current;
   if (!item) return;
+  const iw = item.w || $('viewerImg').naturalWidth || 1200;
+  const ih = item.h || $('viewerImg').naturalHeight || 900;
   scale = fitScale();
-  dx = (window.innerWidth - scale * item.w) / 2;
-  dy = (window.innerHeight - scale * item.h) / 2;
+  dx = (window.innerWidth - scale * iw) / 2;
+  dy = (window.innerHeight - scale * ih) / 2;
   drawTransform();
 }
 function zoomTo(z, x, y) {
@@ -875,6 +890,14 @@ function openViewer(mode = 'none') {
   $('lbPlate').textContent = 'PLATE ' + pad4(idx >= 0 ? idx + 1 : 0);
   $('lbTitle').textContent = item.name;
   $('lbCounter').textContent = idx >= 0 ? `第 ${idx + 1} / ${state.shown.length.toLocaleString('zh-CN')} 件` : '';
+  $('viewerImg').onload = () => {
+    if (state.current === item && $('viewerImg').naturalWidth && $('viewerImg').naturalHeight) {
+      const hadDims = !!(item.w && item.h);
+      item.w = $('viewerImg').naturalWidth;
+      item.h = $('viewerImg').naturalHeight;
+      if (!hadDims) { fit(); setMode(viewerMode); details(); }
+    }
+  };
   $('viewerImg').src = asset(item, 'original');
   $('viewerImg').alt = item.name;
   setMode(mode || 'none');
@@ -908,7 +931,7 @@ function toggleFullscreen() {
 function zoomToFoot(item, idx) {
   const f = (item.feet || [])[idx];
   if (!f || !Array.isArray(f.box) || f.box.length !== 4) return;
-  openViewer('none');
+  openViewer('box');
   const [x, y, X, Y] = f.box;
   scale = Math.min(3, window.innerWidth * 0.78 / Math.max(1, X - x), window.innerHeight * 0.68 / Math.max(1, Y - y));
   dx = (window.innerWidth - (x + X) * scale) / 2;
@@ -1044,7 +1067,16 @@ $('inspector').addEventListener('click', (e) => {
     updateItem(item, { rating: item.rating === n ? 0 : n });
     return;
   }
-  if (e.target.closest('#inspPreview')) { openViewer(); return; }
+  const pview = e.target.closest('[data-pview]');
+  if (pview) {
+    previewMode = pview.dataset.pview;
+    const m = effectiveOverlayMode(item, previewMode, true);
+    const host = $('inspPreview')?.querySelector('.preview-overlay-host');
+    if (host) host.innerHTML = overlay(item, m);
+    $('inspPreview')?.querySelectorAll('[data-pview]').forEach((b) => b.classList.toggle('active', b.dataset.pview === m));
+    return;
+  }
+  if (e.target.closest('#inspPreview')) { openViewer(effectiveOverlayMode(item, previewMode, true)); return; }
   const zoom = e.target.closest('[data-zoom]');
   if (zoom) { zoomToFoot(item, +zoom.dataset.zoom); return; }
   const act = e.target.closest('[data-action]');
@@ -1137,7 +1169,7 @@ window.addEventListener('keydown', (e) => {
     else if (k === ' ') { e.preventDefault(); if (state.current) updateItem(state.current, { fav: state.current.fav ? 0 : 1 }); }
     else if (/^[0-5]$/.test(k)) { e.preventDefault(); if (state.current) updateItem(state.current, { rating: +k }); }
     else if (k.toLowerCase() === 'b') { e.preventDefault(); requestMode(viewerMode === 'box' ? 'none' : 'box'); }
-    else if (k.toLowerCase() === 'm') { e.preventDefault(); requestMode(viewerMode === 'mask' ? 'none' : 'mask'); }
+    else if (k.toLowerCase() === 'm') { e.preventDefault(); requestMode(state.current?.pixels ? nextMaskMode(viewerMode) : 'mask'); }
     else if (k.toLowerCase() === 'f') { e.preventDefault(); toggleFullscreen(); }
     return;
   }

@@ -9,7 +9,7 @@ MODELS = ROOT/'models'
 SHA256 = '9f39f32ab83b43002ca466605603b6c6dcff124ecfb23dab1c74c36ecb95cb4b'
 
 
-def main():
+def main(size=512):
     source = MODELS/'foot-yolov8x-v20.pt'
     with source.open('rb') as f:
         if hashlib.file_digest(f, 'sha256').hexdigest() != SHA256:
@@ -37,13 +37,16 @@ def main():
     head = model.model[-1]
     head.export, head.format, head.dynamic = True, 'onnx', False
     head.shape = None
-    output = MODELS/'footyolo_v8x_512.onnx'
+    output = MODELS/f'footyolo_v8x_{size}.onnx'
     tmp = output.with_suffix('.tmp.onnx')
     with torch.no_grad():
-        torch.onnx.export(model, torch.zeros(1,3,512,512), tmp, opset_version=17,
+        torch.onnx.export(model, torch.zeros(1,3,size,size), tmp, opset_version=17,
                           input_names=['images'], output_names=['boxes'], dynamo=False)
     tmp.replace(output)
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--size',type=int,choices=(320,512),default=512)
+    main(parser.parse_args().size)

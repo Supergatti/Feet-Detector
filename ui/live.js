@@ -16,7 +16,8 @@ function livePage(getPage) {
     // Startup model prewarming owns the GPU; wait for it instead of letting
     // auto detection start a lazy load of the same models on the first photo.
     const engineWarming=typeof serverEngine==='object' && !!serverEngine.warming;
-    const blocked=stopped || !root || document.hidden || sending || engineWarming || (job.running && !ours);
+    const importingBusy=typeof currentImport==='object' && !!currentImport.running;
+    const blocked=stopped || !root || document.hidden || sending || engineWarming || importingBusy || (job.running && !ours);
     if(timer && scheduled===signature && !blocked)return;
     clearTimeout(timer);
     timer=null;
@@ -60,7 +61,7 @@ function livePage(getPage) {
     cancelView();
     if (!item) return;
     const {root,pending}=getPage();
-    const mask=mode==='mask';
+    const mask=mode==='mask'||mode==='both'||mode==='spot';
     if (mode==='none' || (mask ? item.pixels : item.feet?.length)) return display(mode);
     if (!pending(item) && !(mask && item.quick)) {
       toast(mask?'未生成蒙版，可尝试仅重新分割':'没有检出脚部');
@@ -244,15 +245,73 @@ function incrementalGallery(tests) {
 
 
 function quickFrame(item) {
-  if (!item.quick || !item.feet.length || !item.w || !item.h) return '';
+  if (!item || !Array.isArray(item.feet) || !item.feet.length || !item.w || !item.h) return '';
   const rects=item.feet.map(f=>{
+    if (!Array.isArray(f.box) || f.box.length!==4) return '';
     const [x,y,X,Y]=f.box.map(Number);
-    return '<rect x="'+x+'" y="'+y+'" width="'+(X-x)+'" height="'+(Y-y)+'" fill="none" stroke="'+
-      (f.uncertain?'#ffcb71':'#69eac5')+'" '+(f.uncertain?'stroke-dasharray="6 4"':'')+
-      ' stroke-width="2" vector-effect="non-scaling-stroke"/>';
+    const w=Math.max(1,X-x), h=Math.max(1,Y-y);
+    const stroke=f.uncertain?'#ffcb71':'#4af2c8';
+    const dash=f.uncertain?' stroke-dasharray="6 4"':'';
+    return '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="none" stroke="rgba(4,10,16,0.58)" stroke-width="3.6" vector-effect="non-scaling-stroke"/>'+
+      '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="none" stroke="'+stroke+'"'+dash+' stroke-width="2" vector-effect="non-scaling-stroke"/>';
   }).join('');
+  if (!rects) return '';
   return '<div class="quick-frame" aria-hidden="true"><svg style="display:block;width:100%;height:100%" viewBox="0 0 '+
-    Number(item.w)+' '+Number(item.h)+'" preserveAspectRatio="xMidYMid meet">'+rects+'</svg></div>';
+    Number(item.w)+' '+Number(item.h)+'" preserveAspectRatio="xMidYMid slice">'+rects+'</svg></div>';
+}
+
+let spotSeq=0;
+function effectiveOverlayMode(item,mode,fallbackBox=false) {
+  if (!item || mode==='none') return 'none';
+  const hasBox=Array.isArray(item.feet) && item.feet.length>0;
+  const hasMask=!!item.pixels;
+  if (mode==='both') return hasMask && hasBox ? 'both' : hasMask ? 'mask' : (fallbackBox && hasBox ? 'box' : 'none');
+  if (mode==='mask' || mode==='spot') return hasMask ? mode : (fallbackBox && hasBox ? 'box' : 'none');
+  if (mode==='box') return hasBox ? 'box' : 'none';
+  return 'none';
+}
+function nextMaskMode(mode) {
+  return mode==='mask' ? 'both' : mode==='both' ? 'spot' : mode==='spot' ? 'none' : 'mask';
+}
+function renderOverlay(item,mode,maskUrl) {
+  if (!item || mode==='none') return '';
+  const boxes=()=>(!item.w||!item.h)?'':(item.feet||[]).map((f,idx)=>{
+    const b=f.box;
+    if(!Array.isArray(b)||b.length!==4)return '';
+    const topPct=b[1]/item.h*100;
+    const cls='overlay-box'+(f.uncertain?' partial':'')+(topPct<6?' inside-label':'');
+    return '<div class="'+cls+'" style="left:'+(b[0]/item.w*100)+'%;top:'+topPct+'%;width:'+((b[2]-b[0])/item.w*100)+'%;height:'+((b[3]-b[1])/item.h*100)+'%"><b>'+(idx+1)+'</b></div>';
+  }).join('');
+  const aurora=()=>'<div class="overlay-mask-wrap"><div class="overlay-mask" style="mask-image:url(\''+maskUrl+'\');-webkit-mask-image:url(\''+maskUrl+'\')"></div></div>';
+  const spot=()=>{
+    const id='sp'+(++spotSeq);
+    return '<svg class="overlay-spot" style="position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">'+
+      '<defs><filter id="'+id+'f" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0"/></filter>'+
+      '<mask id="'+id+'m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">'+
+      '<image href="'+maskUrl+'" x="0" y="0" width="100" height="100" preserveAspectRatio="none" filter="url(#'+id+'f)"/></mask></defs>'+
+      '<rect x="0" y="0" width="100" height="100" fill="rgba(5,8,15,0.78)" mask="url(#'+id+'m)"/></svg>';
+  };
+  if (mode==='box') return boxes();
+  if (mode==='mask') return item.pixels && maskUrl ? aurora() : '';
+  if (mode==='both') return (item.pixels && maskUrl ? aurora() : '') + boxes();
+  if (mode==='spot') return item.pixels && maskUrl ? spot() : '';
+  return '';
+}
+function previewModeBar(item,activeMode) {
+  const hasBox=Array.isArray(item?.feet) && item.feet.length>0;
+  const hasMask=!!item?.pixels;
+  if (!hasBox && !hasMask) return '';
+  const modes=[];
+  if (hasBox) modes.push(['box','框']);
+  if (hasMask) {
+    modes.push(['mask','极光']);
+    if (hasBox) modes.push(['both','框+极光']);
+    modes.push(['spot','聚光']);
+  }
+  modes.push(['none','原图']);
+  return '<div class="preview-modes" role="group" aria-label="预览图层切换">'+
+    modes.map(([m,label])=>'<button type="button" data-pview="'+m+'" class="'+(activeMode===m?'active':'')+'">'+label+'</button>').join('')+
+    '</div>';
 }
 
 function quickSummary(item) {

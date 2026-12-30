@@ -136,7 +136,7 @@ def studio_gallery():
         if item.get('fine_only') and not stage:
             item['stage']='detected'
         if bridge and not item.get("quick"):
-            norm_p = os.path.normcase(os.path.abspath(item["path"]))
+            norm_p = os.path.normcase(item["path"])
             vlm_info = bridge.get(norm_p)
             if vlm_info:
                 for k, v in vlm_info.items():
@@ -303,7 +303,8 @@ def export_copy():
         return jsonify(error="单次最多导出 5000 张图片"), 400
 
     if not core.picker.acquire(blocking=False):
-        return jsonify(error="已有目录选择窗口打开"), 409
+        core.choose_folder.focus_active_picker()
+        return jsonify(error="目录选择窗口已打开，已切到屏幕最前"), 409
     try:
         dest_raw = core.choose_directory().strip()
         if not dest_raw:
@@ -343,7 +344,7 @@ def main() -> None:
 
     from waitress import create_server
 
-    server = create_server(core.app, host="127.0.0.1", port=STUDIO_PORT, threads=8)
+    server = create_server(core.app, host="127.0.0.1", port=STUDIO_PORT, threads=24)
     core.start()
     # Preload the fast box detector only by default.
     if os.getenv("FEET_PRELOAD", "1") != "0":

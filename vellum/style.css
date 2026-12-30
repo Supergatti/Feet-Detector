@@ -343,10 +343,18 @@ select option { background: var(--paper-3); color: var(--ink); }
 .preview { position: relative; overflow: hidden; background: var(--paper-2); cursor: zoom-in; }
 .preview:hover { opacity: 0.96; }
 .preview img { display: block; width: 100%; height: auto; }
-.overlay-box { position: absolute; outline: 1.5px solid var(--accent); outline-offset: -1px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2); pointer-events: none; }
-.overlay-box.partial { outline-style: dashed; }
-.overlay-box b { position: absolute; left: -1px; top: -1px; transform: translateY(-100%); padding: 2px 5px; background: var(--accent); color: #fff8ef; font-family: var(--mono); font-size: 9px; font-style: normal; font-weight: 600; line-height: 1.2; }
-.overlay-mask { position: absolute; inset: 0; pointer-events: none; background: rgba(181, 64, 39, 0.42); mask-size: 100% 100%; mask-repeat: no-repeat; mask-mode: luminance; -webkit-mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; -webkit-mask-mode: luminance; }
+.overlay-box { position: absolute; outline: 2px solid #4af2c8; outline-offset: -1px; box-shadow: 0 0 0 1px rgba(4, 10, 16, 0.62), inset 0 0 0 1px rgba(4, 10, 16, 0.38); pointer-events: none; z-index: 2; }
+.overlay-box.partial { outline-color: #ffcb71; outline-style: dashed; }
+.overlay-box b { position: absolute; left: -1px; top: -1px; transform: translateY(-100%); padding: 2px 6px; border-radius: 3px 3px 3px 0; background: #4af2c8; color: #05221a; font-family: var(--mono); font-size: 9.5px; font-style: normal; font-weight: 700; line-height: 1.2; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); }
+.overlay-box.partial b { background: #ffcb71; color: #261904; }
+.overlay-box.inside-label b { left: 0; top: 0; transform: none; border-radius: 0 0 3px 0; }
+.overlay-mask-wrap { position: absolute; inset: 0; pointer-events: none; z-index: 1; filter: drop-shadow(0 0 1.6px #00ffd5) drop-shadow(0 0 5px rgba(0, 195, 255, 0.55)); }
+.overlay-mask { position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.18) 0px, rgba(255, 255, 255, 0.18) 2px, transparent 2px, transparent 8px), linear-gradient(135deg, rgba(0, 245, 212, 0.72) 0%, rgba(0, 180, 255, 0.74) 48%, rgba(168, 85, 247, 0.78) 100%); mask-size: 100% 100%; mask-repeat: no-repeat; mask-mode: luminance; -webkit-mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; -webkit-mask-mode: luminance; }
+.preview-overlay-host { position: absolute; inset: 0; pointer-events: none; }
+.preview-modes { position: absolute; right: 7px; bottom: 7px; z-index: 4; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 6px; background: rgba(10, 13, 19, 0.82); border: 1px solid rgba(255, 255, 255, 0.14); backdrop-filter: blur(10px); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38); }
+.preview-modes button { padding: 3px 7px; border-radius: 4px; background: transparent; border: 0; color: rgba(236, 240, 248, 0.78); font-family: var(--sans); font-size: 10.5px; font-weight: 600; line-height: 1.25; transition: background 0.12s, color 0.12s; }
+.preview-modes button:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.preview-modes button.active { background: rgba(74, 242, 200, 0.22); color: #6df7d4; box-shadow: inset 0 0 0 1px rgba(74, 242, 200, 0.38); }
 .stage-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
 .stage-actions .btn { flex: 1; padding: 8px 9px; }
 .dossier-section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -406,9 +414,6 @@ select option { background: var(--paper-3); color: var(--ink); }
 .viewer-canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 #viewerImg { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; pointer-events: none; box-shadow: 0 30px 120px rgba(0, 0, 0, 0.55); }
 #viewerOverlay { position: absolute; inset: 0; pointer-events: none; }
-#viewerOverlay .overlay-box { outline-color: #e58a66; }
-#viewerOverlay .overlay-box b { background: #e58a66; color: #1a120d; }
-#viewerOverlay .overlay-mask { background: rgba(221, 109, 75, 0.46); }
 .viewer-top { position: absolute; top: 0; left: 0; right: 0; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 24px; background: linear-gradient(180deg, rgba(11, 9, 7, 0.84), transparent); pointer-events: none; }
 .viewer-top > * { pointer-events: auto; }
 .viewer-id { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px 12px; min-width: 0; }
@@ -557,9 +562,9 @@ kbd { display: inline-block; padding: 2px 6px; border: 1px solid var(--line); bo
 #leftPane .pager-jump,#left .pager label {font-size:11px;gap:3px}
 #leftPane .toolbar-left h1,#leftSide .plate-head h1,#left .toolbar h1 {font-size:18px;margin:0}
 #scroll,#scrollViewport {padding-top:14px}
-.quick-frame {position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
-.card:has(.quick-frame) img,.plate:has(.quick-frame) img {object-fit:contain;transform:none!important}
-.card:has(.quick-frame) .card-top,.plate:has(.quick-frame) .plate-tags {z-index:2}
+.quick-frame {position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden;transition:transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1)}
+.plate:hover .plate-image .quick-frame {transform:scale(1.03)}
+.plate .plate-tags,.plate .plate-fav {z-index:2}
 :root{--desk-line:var(--line);--desk-accent:var(--accent);--desk-ink:var(--paper)}
 .fine-desk button {border-radius:3px}
 #leftSide .title-block{max-width:100%}
